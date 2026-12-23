@@ -2,6 +2,7 @@ use crate::{
     access::{Gate, Secret},
     address,
     background::Background,
+    call::{Command, Status, Voice},
     desktop::{Input, Special},
     directory::Target,
     i18n::{LANGUAGES, Language},
@@ -9,10 +10,15 @@ use crate::{
     presence,
     recent::History,
     settings::Settings,
+    voice::Mic,
 };
 use eframe::egui::{self, *};
 use iroh::EndpointId;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::atomic::Ordering::Relaxed,
+    time::{Duration, Instant},
+};
 use tokio::sync::{mpsc, oneshot};
 
 const INK: Color32 = Color32::from_rgb(25, 40, 62);
@@ -40,6 +46,10 @@ struct Session {
     frame: Option<TextureHandle>,
     buttons: [bool; 2],
     typing: bool,
+    voice: Option<Voice>,
+    call: Status,
+    call_start: Option<Instant>,
+    show_devices: bool,
 }
 
 pub struct App {
@@ -119,6 +129,7 @@ impl App {
         let background = Background::new(cc, language);
         let mut preferences = Settings::default();
         preferences.updates.load(cc.storage);
+        preferences.sound.load(cc.storage);
         let gate = Gate::default();
         let policy = gate.clone();
         let (ui, mut incoming) = mpsc::channel(8);
@@ -238,6 +249,7 @@ impl App {
                     access,
                     input,
                     queue,
+                    voice,
                 } => {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     if !s.host {
@@ -246,6 +258,19 @@ impl App {
                     s.access = access;
                     s.input = Some(input);
                     s.queue = Some(queue);
+                    s.voice = voice;
+                }
+                Event::Call(status) => {
+                    s.call = status;
+                    s.call_start = (status == Status::Talking).then(Instant::now);
+                    s.show_devices = false;
+                    let level = if status == Status::Incoming {
+                        self.background.show(ctx);
+                        WindowLevel::AlwaysOnTop
+                    } else {
+                        WindowLevel::Normal
+                    };
+                    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
                 }
                 Event::Frame(image) => match &mut s.frame {
                     Some(tex) => tex.set(image, TextureOptions::LINEAR),
@@ -653,6 +678,7 @@ impl App {
                 }
             }
         });
+        s.call_bar(ui, l, &mut self.preferences.sound);
         if s.requested {
             ui.horizontal(|ui| {
                 ui.label(l.text("requested"));
@@ -743,6 +769,7 @@ impl eframe::App for App {
             if self.auto_check { "on" } else { "off" }.into(),
         );
         self.preferences.updates.save(storage);
+        self.preferences.sound.save(storage);
         storage.set_string("language", LANGUAGES[self.language.0].0.into());
     }
 
@@ -860,6 +887,7 @@ impl eframe::App for App {
             self.preferences.clear();
         }
         self.rename(ctx);
+        self.session.incoming_call(ctx, self.language);
     }
 }
 
@@ -868,6 +896,103 @@ impl Session {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
+    }
+
+    fn command(&self, command: Command) {
+        if let Some(voice) = &self.voice {
+            let _ = voice.commands.try_send(command);
+        }
+    }
+
+    fn call_bar(&mut self, ui: &mut Ui, l: Language, sound: &mut crate::voice_ui::Sound) {
+        let Some(voice) = self.voice.clone() else {
+            return;
+        };
+        voice.shared.choose(&sound.choice);
+        ui.horizontal_wrapped(|ui| match self.call {
+            Status::Idle | Status::Incoming => {
+                if ui.button(l.text("call")).clicked() {
+                    self.command(Command::Call);
+                }
+            }
+            Status::Outgoing => {
+                ui.spinner();
+                ui.strong(l.text("calling"));
+                if ui.button(l.text("cancel_call")).clicked() {
+                    self.command(Command::HangUp);
+                }
+            }
+            Status::Talking => {
+                if action(ui, l.text("hang_up"), RED).clicked() {
+                    self.command(Command::HangUp);
+                }
+                let muted = voice.shared.muted.load(Relaxed);
+                if ui
+                    .button(l.text(if muted { "unmute" } else { "mute" }))
+                    .clicked()
+                {
+                    voice.shared.muted.store(!muted, Relaxed);
+                }
+                if ui
+                    .selectable_label(self.show_devices, l.text("sound"))
+                    .clicked()
+                {
+                    self.show_devices = !self.show_devices;
+                    sound.refresh();
+                }
+                let time = self.call_start.map_or(0, |t| t.elapsed().as_secs());
+                ui.colored_label(
+                    GREEN,
+                    format!("{}  {}:{:02}", l.text("in_call"), time / 60, time % 60),
+                );
+                let [own, other] = voice.shared.levels();
+                for (key, level) in [("you", own), ("them", other)] {
+                    ui.small(l.text(key));
+                    let (r, _) = ui.allocate_exact_size(vec2(54., 8.), Sense::hover());
+                    ui.painter().rect_filled(r, 4, Color32::from_gray(214));
+                    let filled = r.with_max_x(r.left() + r.width() * level.sqrt());
+                    ui.painter().rect_filled(filled, 4, GREEN);
+                }
+                if muted {
+                    ui.colored_label(RED, l.text("muted"));
+                }
+            }
+        });
+        if self.call == Status::Talking {
+            if self.show_devices {
+                sound.show(ui, l);
+            }
+            let warning = match voice.shared.mic() {
+                Mic::Failed => Some("mic_failed"),
+                Mic::Silent => Some("mic_silent"),
+                Mic::Open | Mic::Closed => None,
+            };
+            for key in warning
+                .into_iter()
+                .chain(voice.shared.speaker_failed().then_some("speaker_failed"))
+            {
+                ui.colored_label(RED, l.text(key));
+            }
+        }
+    }
+
+    fn incoming_call(&mut self, ctx: &Context, l: Language) {
+        if self.call != Status::Incoming {
+            return;
+        }
+        Modal::new(Id::unique("incoming_call")).show(ctx, |ui| {
+            ui.set_width(340.);
+            title(ui, l.text("incoming_call"), l.text("incoming_call_hint"));
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                if action(ui, l.text("accept_call"), GREEN).clicked() {
+                    self.command(Command::Accept);
+                }
+                if action(ui, l.text("decline"), RED).clicked() {
+                    self.command(Command::HangUp);
+                }
+            });
+        });
     }
 
     fn forward(&mut self, ui: &mut Ui, response: &Response) {
@@ -969,4 +1094,78 @@ impl Session {
             }
         }
     }
+}
+
+#[test]
+fn incoming_call_is_answered_from_the_popup() {
+    use crate::call;
+    let (commands, mut sent) = mpsc::channel(4);
+    let mut session = Session {
+        voice: Some(Voice {
+            commands,
+            shared: Default::default(),
+        }),
+        ..Default::default()
+    };
+    let l = Language::default();
+    let ctx = Context::default();
+    let mut sound = crate::voice_ui::Sound::default();
+    let mut frame = |session: &mut Session, events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(560., 540.))),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            session.call_bar(ui, l, &mut sound);
+            session.incoming_call(ui.ctx(), l);
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        labels
+    };
+    let mut click = |session: &mut Session, label: &str| {
+        frame(session, vec![]);
+        frame(session, vec![]);
+        let labels = frame(session, vec![]);
+        let pos = labels
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label} is missing from {labels:?}"))
+            .1;
+        assert!(Rect::from_min_size(Pos2::ZERO, vec2(560., 540.)).contains(pos));
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(session, vec![egui::Event::PointerMoved(pos)]);
+        frame(session, vec![button(true)]);
+        frame(session, vec![button(false)]);
+    };
+    click(&mut session, "Call");
+    assert!(matches!(sent.try_recv(), Ok(call::Command::Call)));
+    session.call = Status::Incoming;
+    click(&mut session, "Accept");
+    assert!(matches!(sent.try_recv(), Ok(call::Command::Accept)));
+    click(&mut session, "Decline");
+    assert!(matches!(sent.try_recv(), Ok(call::Command::HangUp)));
+    session.call = Status::Talking;
+    click(&mut session, "Mute");
+    let voice = session.voice.clone().unwrap();
+    assert!(voice.shared.muted.load(Relaxed));
+    click(&mut session, "Sound");
+    click(&mut session, "Hang up");
+    assert!(matches!(sent.try_recv(), Ok(call::Command::HangUp)));
 }

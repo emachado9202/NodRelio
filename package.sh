@@ -36,9 +36,10 @@ case "$platform" in
 <key>CFBundleShortVersionString</key><string>${version%%-*}</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>NodRelio uses the microphone when you call or accept a call during a session.</string>
 </dict></plist>
 PLIST
-    codesign --force --options runtime --sign - "$app"
+    codesign --force --options runtime --entitlements assets/NodRelio.entitlements --sign - "$app"
     codesign --verify --strict "$app"
     (cd "$stage" && zip -qr "$stage/bundle.zip" NodRelio.app README.md LICENSE)
     mv "$stage/bundle.zip" "$out.zip"

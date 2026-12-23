@@ -12,6 +12,9 @@ for arch in arm64 x86_64; do
   app="$tmp/$arch/NodRelio.app"
   test "$(lipo -archs "$app/Contents/MacOS/NodRelio")" = "$arch"
   codesign --verify --strict --deep -R="anchor apple generic and identifier \"io.github.emachado9202.nodrelio\" and certificate leaf[subject.OU] = \"$NODRELIO_APPLE_TEAM_ID\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$app"
+  # Without both values macOS silently blocks the microphone in calls.
+  codesign --display --entitlements - --xml "$app" | plutil -extract 'com\.apple\.security\.device\.audio-input' raw -o - - | grep -qx true
+  plutil -extract NSMicrophoneUsageDescription raw -o - "$app/Contents/Info.plist" | grep -q .
   xcrun stapler validate "$app"
   spctl --assess --type execute "$app"
 done

@@ -1,0 +1,211 @@
+//! Leaves room for speech. While a call is active, screen frames and files share a rate that
+//! follows the delay of the connection. Without a call nothing is limited.
+use anyhow::Result;
+use iroh::endpoint::SendStream;
+use std::{
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    time::Duration,
+};
+use tokio::{
+    sync::Mutex,
+    time::{Instant, sleep_until},
+};
+
+const FLOOR: f64 = 12_000.;
+const CEILING: f64 = 4_000_000.;
+/// Small enough to leave gaps for voice packets on the slowest supported rate.
+const PIECE: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quality {
+    pub width: u32,
+    pub height: u32,
+    pub jpeg: u8,
+}
+
+pub const FULL: Quality = Quality {
+    width: 1600,
+    height: 1000,
+    jpeg: 72,
+};
+
+#[derive(Default)]
+pub struct Pace {
+    // Bytes per second. Zero means no limit.
+    rate: AtomicU64,
+    next: Mutex<Option<Instant>>,
+}
+
+impl Pace {
+    pub fn set(&self, rate: Option<u64>) {
+        self.rate.store(rate.unwrap_or(0), Relaxed);
+    }
+
+    pub fn limited(&self) -> bool {
+        self.rate.load(Relaxed) != 0
+    }
+
+    pub fn quality(&self) -> Quality {
+        match self.rate.load(Relaxed) {
+            1..=50_000 => Quality {
+                width: 960,
+                height: 600,
+                jpeg: 40,
+            },
+            50_001..=250_000 => Quality {
+                width: 1280,
+                height: 800,
+                jpeg: 55,
+            },
+            _ => FULL,
+        }
+    }
+
+    async fn wait(&self, bytes: usize) {
+        let rate = self.rate.load(Relaxed);
+        if rate == 0 {
+            return;
+        }
+        let start = {
+            let mut next = self.next.lock().await;
+            let now = Instant::now();
+            // The rate may have dropped or recovered since the last piece was scheduled.
+            let limit = now + Duration::from_secs(1);
+            let start = next.map_or(now, |n| n.clamp(now, limit));
+            *next = Some(start + Duration::from_secs_f64(bytes as f64 / rate as f64));
+            start
+        };
+        sleep_until(start).await;
+    }
+
+    pub async fn write(&self, tx: &mut SendStream, data: &[u8]) -> Result<()> {
+        for piece in data.chunks(PIECE) {
+            self.wait(piece.len()).await;
+            tx.write_all(piece).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn message(&self, tx: &mut SendStream, data: &[u8]) -> Result<()> {
+        self.write(tx, &u32::try_from(data.len())?.to_be_bytes())
+            .await?;
+        self.write(tx, data).await
+    }
+}
+
+/// Finds a rate that keeps queues short. A growing round trip is the first sign of congestion.
+pub struct Governor {
+    rate: f64,
+    best: Duration,
+    recent: Duration,
+    samples: u32,
+    sent: u64,
+    lost: u64,
+    loss: f64,
+}
+
+impl Governor {
+    pub fn new(sent: u64, lost: u64) -> Self {
+        Self {
+            rate: 60_000.,
+            best: Duration::MAX,
+            recent: Duration::MAX,
+            samples: 0,
+            sent,
+            lost,
+            loss: 0.,
+        }
+    }
+
+    /// Call twice per second with connection totals.
+    pub fn update(&mut self, rtt: Duration, sent: u64, lost: u64) {
+        let packets = sent.saturating_sub(self.sent);
+        if packets >= 10 {
+            let now = lost.saturating_sub(self.lost) as f64 / packets as f64;
+            self.loss = self.loss * 0.7 + now.min(1.) * 0.3;
+            self.sent = sent;
+            self.lost = lost;
+        }
+        self.recent = self.recent.min(rtt);
+        self.best = self.best.min(rtt);
+        self.samples += 1;
+        // Forget old paths, such as a direct route that fell back to the relay.
+        if self.samples == 60 {
+            self.best = self.recent;
+            self.recent = Duration::MAX;
+            self.samples = 0;
+        }
+        let busy = rtt > self.best.mul_f64(1.5) + Duration::from_millis(40);
+        self.rate *= if busy || self.loss > 0.08 { 0.7 } else { 1.12 };
+        self.rate = self.rate.clamp(FLOOR, CEILING);
+    }
+
+    pub fn rate(&self) -> u64 {
+        self.rate as u64
+    }
+
+    pub fn loss_percent(&self) -> u32 {
+        (self.loss * 100.) as u32
+    }
+
+    pub fn bitrate(&self) -> u32 {
+        match self.rate() {
+            0..=20_000 => 12_000,
+            20_001..=45_000 => 16_000,
+            _ => 24_000,
+        }
+    }
+}
+
+#[test]
+fn governor_backs_off_and_recovers() {
+    let ms = Duration::from_millis;
+    let mut g = Governor::new(0, 0);
+    for _ in 0..8 {
+        g.update(ms(50), 0, 0);
+    }
+    assert!(g.rate() > 100_000);
+    assert_eq!(g.bitrate(), 24_000);
+    for _ in 0..12 {
+        g.update(ms(600), 0, 0);
+    }
+    assert_eq!(g.rate(), FLOOR as u64);
+    assert_eq!(g.bitrate(), 12_000);
+    for _ in 0..40 {
+        g.update(ms(60), 0, 0);
+    }
+    assert!(g.rate() > 500_000);
+    // A slower path becomes the new normal instead of looking congested forever.
+    for _ in 0..200 {
+        g.update(ms(300), 0, 0);
+    }
+    assert!(g.rate() > 500_000);
+    let (mut sent, mut lost) = (0, 0);
+    for _ in 0..12 {
+        sent += 100;
+        lost += 20;
+        g.update(ms(300), sent, lost);
+    }
+    assert!((15..=20).contains(&g.loss_percent()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_applies_only_during_a_call() {
+    let pace = Pace::default();
+    let start = Instant::now();
+    for _ in 0..100 {
+        pace.wait(PIECE).await;
+    }
+    assert!(start.elapsed().is_zero());
+    assert_eq!(pace.quality(), FULL);
+    pace.set(Some(20_480));
+    for _ in 0..21 {
+        pace.wait(PIECE).await;
+    }
+    let spent = start.elapsed();
+    assert!(
+        (Duration::from_millis(1950)..Duration::from_millis(2100)).contains(&spent),
+        "{spent:?}"
+    );
+    assert_eq!(pace.quality().width, 960);
+}

@@ -25,6 +25,7 @@ SPECIAL = {
     "src/launcher.rs": {LINUX},
     "assets/NodRelio.ico": {WINDOWS},
     "assets/NodRelio.icns": MACS,
+    "assets/NodRelio.entitlements": MACS,
     "scripts/verify-icons.py": DESKTOP | {"release_tools"},
     "scripts/icons.cjs": DESKTOP,
     "package.sh": DESKTOP | {"release_tools"},

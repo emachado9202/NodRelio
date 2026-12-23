@@ -1,14 +1,17 @@
 use crate::{
     access::{self, Gate, Secret},
+    call,
     desktop::{self, Input},
     directory::{Network, Target},
-    files, presence, wire,
+    files,
+    pace::Pace,
+    presence, wire,
 };
 use anyhow::{Context, Result, ensure};
 use eframe::egui::ColorImage;
 use iroh::{Endpoint, EndpointId, Watcher, endpoint::Connection};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
@@ -17,6 +20,7 @@ use tokio::{
 #[cfg(test)]
 use iroh::endpoint::presets;
 
+const CALL_ALPN: &[u8] = b"nodrelio/3";
 const AUTH_ALPN: &[u8] = b"nodrelio/2";
 pub const ALPN: &[u8] = b"nodrelio/1";
 type Ui = mpsc::Sender<Event>;
@@ -49,7 +53,9 @@ pub enum Event {
         access: Access,
         input: mpsc::Sender<Input>,
         queue: mpsc::Sender<Option<PathBuf>>,
+        voice: Option<call::Voice>,
     },
+    Call(call::Status),
     Frame(ColorImage),
     Offer {
         name: String,
@@ -70,8 +76,9 @@ pub async fn run(
     let identity = crate::identity::Identity::local();
     let network = Network::configured().context("Invalid NodRelio server configuration")?;
     let mut builder = network.builder().alpns(vec![
-        ALPN.to_vec(),
+        CALL_ALPN.to_vec(),
         AUTH_ALPN.to_vec(),
+        ALPN.to_vec(),
         presence::ALPN.to_vec(),
     ]);
     if let Some(id) = &identity {
@@ -150,10 +157,12 @@ async fn serve(
                     if peer==ep.id() {return "Use the address of a different computer.".into()}
                     let peer=routes.route(peer);
                     let attempt = timeout(Duration::from_secs(25), async {
-                        match ep.connect(peer.clone(), AUTH_ALPN).await {
-                            Ok(c) => Ok(c),
-                            Err(_) => ep.connect(peer, ALPN).await,
+                        for alpn in [CALL_ALPN, AUTH_ALPN] {
+                            if let Ok(c) = ep.connect(peer.clone(), alpn).await {
+                                return Ok(c);
+                            }
                         }
+                        ep.connect(peer, ALPN).await
                     }).await;
                     let Ok(Ok(c)) = attempt else {
                         return "Could not reach this address. Check the number and try again.".into();
@@ -177,7 +186,7 @@ async fn serve(
                     presence::ALPN if replies.len() < MAX_PENDING => {
                         replies.spawn(timeout(Duration::from_secs(4), presence::reply(c, busy)));
                     }
-                    ALPN | AUTH_ALPN if !busy => {
+                    ALPN | AUTH_ALPN | CALL_ALPN if !busy => {
                         active.spawn(connected(c, true, ui.clone(), gate.clone()));
                     }
                     _ => c.close(1u32.into(), b"busy"),
@@ -232,7 +241,7 @@ async fn exchange(
 ) -> Result<()> {
     let code = verification(conn)?;
     let wait = Duration::from_secs(90);
-    let modern = conn.alpn() == AUTH_ALPN;
+    let modern = conn.alpn() != ALPN;
     let (mut tx, rx, access) = if host {
         let (mut tx, mut rx) = timeout(Duration::from_secs(6), async {
             let (tx, mut rx) = conn.accept_bi().await?;
@@ -305,18 +314,32 @@ async fn exchange(
     };
     let (input, mut commands) = mpsc::channel::<Input>(128);
     let (queue, pending) = mpsc::channel(1);
+    let pace = Pace::default();
+    let ringing = AtomicBool::new(false);
+    let (voice, calls) = if conn.alpn() == CALL_ALPN {
+        let (commands, requests) = mpsc::channel(4);
+        let shared = std::sync::Arc::new(crate::voice::Shared::default());
+        let voice = call::Voice {
+            commands,
+            shared: shared.clone(),
+        };
+        (Some(voice), Some((requests, shared)))
+    } else {
+        (None, None)
+    };
     ui.send(Event::Active {
         remote: conn.remote_id(),
         access,
         input,
         queue,
+        voice,
     })
     .await?;
     let desktop = async {
         if host {
             tokio::select! {
-                result = desktop::broadcast(tx) => result,
-                result = desktop::control(rx,access.control) => result,
+                result = desktop::broadcast(tx, &pace) => result,
+                result = desktop::control(rx, access.control, &ringing) => result,
             }
         } else {
             let send = async {
@@ -332,9 +355,18 @@ async fn exchange(
             }
         }
     };
+    let calls = async {
+        match calls {
+            Some((requests, shared)) => {
+                call::run(conn, ui, requests, shared, &pace, &ringing).await
+            }
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         result = desktop => result,
-        result = files::transfers(conn,ui,pending), if access.files => result,
+        result = files::transfers(conn, ui, pending, &pace), if access.files => result,
+        result = calls => result,
     }
 }
 
@@ -344,14 +376,18 @@ mod tests {
     type Events = mpsc::Receiver<Event>;
 
     async fn peers() -> Result<(Endpoint, Endpoint, Connection, Connection)> {
+        peers_with(ALPN).await
+    }
+
+    async fn peers_with(alpn: &[u8]) -> Result<(Endpoint, Endpoint, Connection, Connection)> {
         let host = Endpoint::builder(presets::Minimal)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(vec![alpn.to_vec()])
             .bind()
             .await?;
         let viewer = Endpoint::bind(presets::Minimal).await?;
         let (incoming, outgoing) = tokio::join!(
             async { host.accept().await.unwrap().await },
-            viewer.connect(host.addr(), ALPN)
+            viewer.connect(host.addr(), alpn)
         );
         Ok((host, viewer, incoming?, outgoing?))
     }
@@ -376,8 +412,13 @@ mod tests {
 
     #[tokio::test]
     async fn password_or_manual_and_revocation() -> Result<()> {
+        password_session(AUTH_ALPN).await?;
+        password_session(CALL_ALPN).await
+    }
+
+    async fn password_session(alpn: &[u8]) -> Result<()> {
         let host = Endpoint::builder(presets::Minimal)
-            .alpns(vec![AUTH_ALPN.to_vec()])
+            .alpns(vec![alpn.to_vec()])
             .bind()
             .await?;
         let viewer = Endpoint::bind(presets::Minimal).await?;
@@ -401,7 +442,7 @@ mod tests {
         let policy = gate.clone();
         let server =
             tokio::spawn(async move { serve(&host, &tx, rx, &policy, &Network::default()).await });
-        let connect = || viewer.connect(addr.clone(), AUTH_ALPN);
+        let connect = || viewer.connect(addr.clone(), alpn);
         let mut client = start(timeout(Duration::from_secs(8), connect()).await??, false);
         let Event::Choose {
             choose,
@@ -726,12 +767,128 @@ mod tests {
         Ok(())
     }
 
+    // Approves a view-only session and returns the call controls of both sides.
+    async fn talkers(
+        host: &mut Events,
+        viewer: &mut Events,
+    ) -> (oneshot::Sender<()>, call::Voice, call::Voice, Vec<Event>) {
+        let Event::Verify {
+            approve: Some(approve),
+            stop,
+            ..
+        } = next(host).await
+        else {
+            panic!()
+        };
+        let waiting = next(viewer).await;
+        approve.send(Access::default()).unwrap();
+        let (a, b) = (next(host).await, next(viewer).await);
+        let voices = [&a, &b].map(|event| match event {
+            Event::Active { voice, .. } => voice.clone().unwrap(),
+            _ => panic!(),
+        });
+        let [ours, theirs] = voices;
+        // Dropping these events would disconnect the session.
+        (stop, ours, theirs, vec![waiting, a, b])
+    }
+
+    async fn status(events: &mut Events) -> call::Status {
+        loop {
+            match next(events).await {
+                Event::Call(status) => return status,
+                Event::Frame(_) | Event::Notice(_) => {}
+                _ => panic!("unexpected event"),
+            }
+        }
+    }
+
+    async fn until(mut done: impl FnMut() -> bool) {
+        timeout(Duration::from_secs(8), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn call_needs_both_people_and_releases_the_microphone() -> Result<()> {
+        use crate::voice::Mic;
+        use call::{Command, Status};
+        let (_h, _v, a, b) = timeout(Duration::from_secs(12), peers_with(CALL_ALPN)).await??;
+        let (raw, signals) = (b.clone(), b.clone());
+        let (mut host, mut viewer) = (start(a, true), start(b, false));
+        let (stop, ours, theirs, _keep) = talkers(&mut host, &mut viewer).await;
+
+        // Audio that nobody accepted is ignored and never opens a device.
+        raw.send_datagram(vec![0; 60].into())?;
+        theirs.commands.send(Command::Call).await?;
+        assert_eq!(status(&mut viewer).await, Status::Outgoing);
+        assert_eq!(status(&mut host).await, Status::Incoming);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(ours.shared.mic(), Mic::Closed);
+        assert_eq!(theirs.shared.mic(), Mic::Closed);
+        ours.commands.send(Command::HangUp).await?;
+        assert_eq!(status(&mut host).await, Status::Idle);
+        assert_eq!(status(&mut viewer).await, Status::Idle);
+        assert_eq!(ours.shared.mic(), Mic::Closed);
+
+        ours.commands.send(Command::Call).await?;
+        assert_eq!(status(&mut host).await, Status::Outgoing);
+        assert_eq!(status(&mut viewer).await, Status::Incoming);
+        theirs.commands.send(Command::Accept).await?;
+        assert_eq!(status(&mut viewer).await, Status::Talking);
+        assert_eq!(status(&mut host).await, Status::Talking);
+        let drain = tokio::spawn(async move { while viewer.recv().await.is_some() {} });
+        for voice in [&ours, &theirs] {
+            until(|| voice.shared.levels()[1] > 0.02).await;
+            assert_eq!(voice.shared.mic(), Mic::Open);
+        }
+        // Disconnecting the session also ends the call and turns both microphones off.
+        stop.send(()).unwrap();
+        for voice in [&ours, &theirs] {
+            until(|| voice.shared.mic() == Mic::Closed).await;
+        }
+        signals.closed().await;
+        drain.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn older_versions_have_no_calls() -> Result<()> {
+        let (_h, _v, a, b) = timeout(Duration::from_secs(12), peers_with(AUTH_ALPN)).await??;
+        let (mut host, mut viewer) = (start(a, true), start(b, false));
+        let Event::Verify {
+            approve: Some(approve),
+            stop: _one,
+            ..
+        } = next(&mut host).await
+        else {
+            panic!()
+        };
+        let Event::Verify { stop: _two, .. } = next(&mut viewer).await else {
+            panic!()
+        };
+        approve.send(Access::default()).unwrap();
+        for events in [&mut host, &mut viewer] {
+            assert!(matches!(
+                next(events).await,
+                Event::Active { voice: None, .. }
+            ));
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn refused_and_duplicate_files_preserve_destination() -> Result<()> {
         let (_h, _v, host, viewer) = timeout(Duration::from_secs(12), peers()).await??;
         let (ui, mut events) = mpsc::channel(8);
         let (_keep, requests) = mpsc::channel(1);
-        let server = tokio::spawn(async move { files::transfers(&host, &ui, requests).await });
+        let server =
+            tokio::spawn(
+                async move { files::transfers(&host, &ui, requests, &Pace::default()).await },
+            );
         let src = tempfile::tempdir()?;
         let dst = tempfile::tempdir()?;
         let path = src.path().join("report.txt");
@@ -741,7 +898,10 @@ mod tests {
         for folder in [None, Some(dst.path().to_path_buf())] {
             let peer = viewer.clone();
             let file = path.clone();
-            let send = tokio::spawn(async move { files::outgoing(&peer, Some(file)).await });
+            let send =
+                tokio::spawn(
+                    async move { files::outgoing(&peer, Some(file), &Pace::default()).await },
+                );
             let Event::Offer { reply, .. } = next(&mut events).await else {
                 panic!()
             };
@@ -760,7 +920,11 @@ mod tests {
         let mut tx = viewer.open_uni().await?;
         wire::send(&mut tx, &Input::Move(1, 1)).await?;
         let rx = host.accept_uni().await?;
-        assert!(desktop::control(rx, false).await.is_err());
+        assert!(
+            desktop::control(rx, false, &AtomicBool::new(false))
+                .await
+                .is_err()
+        );
         Ok(())
     }
 }

@@ -159,5 +159,14 @@
   "them": "Them",
   "mic_failed": "Could not open the microphone. The other person cannot hear you. Choose another device or check your system’s microphone permission.",
   "mic_silent": "The microphone is not sending any sound. Check its mute switch and your system’s microphone permission.",
-  "speaker_failed": "Could not open the speaker. Choose another device."
+  "speaker_failed": "Could not open the speaker. Choose another device.",
+  "star_title": "Is NodRelio useful to you?",
+  "star_hint": "It is free and open source. A star on GitHub helps other people find it.",
+  "star_privacy": "If GitHub CLI is signed in on this computer, the button adds the star with that account. Otherwise it opens the project page.",
+  "star_give": "Star on GitHub",
+  "star_sending": "Adding your star…",
+  "star_later": "Later",
+  "star_never": "Don’t ask again",
+  "star_thanks": "Star added. Thank you!",
+  "star_browser": "Opening GitHub. Select Star on the project page. Thank you!"
 }

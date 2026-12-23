@@ -1,3 +1,6 @@
 /target
 /dist
 .DS_Store
+
+/website/dist/
+/website/node_modules/

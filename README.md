@@ -7,7 +7,7 @@ NodRelio is a Rust desktop app for helping someone at another computer. Share th
 
 **Alpha software.** Use it on test machines with people you trust. Anyone with remote control can operate your applications, including file dialogs. Read the [security notes](SECURITY.md) before connecting.
 
-[Download the latest alpha](https://github.com/emachado9202/NodRelio/releases) · [Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/emachado9202/NodRelio/issues/new)
+[Website](https://emachado9202.github.io/NodRelio/) · [Download the latest alpha](https://emachado9202.github.io/NodRelio/#downloads) · [Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/emachado9202/NodRelio/issues/new)
 
 ![NodRelio home screen with four sample recent devices showing availability and a favorite](docs/home.png)
 
@@ -55,7 +55,7 @@ Check screen sharing and input permissions on the host. macOS exposes permission
 
 ## Reconnect to a recent device
 
-After the other person approves an outgoing session, the computer appears under **Recent sessions**. Select its card to send a new request. The host still needs to approve every session. The screenshot above uses sample devices.
+After a successful outgoing session, the computer appears under **Recent sessions**. Select its card to connect again. Each new connection requires manual approval or a valid password if the host has enabled unattended access. The screenshot above uses sample devices.
 
 - The star keeps favorites at the front. The menu lets you rename a device locally, copy its full address or remove it. Hover over a card to see the address. The history holds 12 devices, including up to 11 favorites.
 - A green **Available** badge means NodRelio answered and can accept a request. Amber **Busy** means the app is connecting or handling another session. Red **Unreachable** means the check failed. A network problem or an older release can also cause this result. You can still try connecting.

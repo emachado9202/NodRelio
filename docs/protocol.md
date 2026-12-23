@@ -1,6 +1,6 @@
 # NodRelio desktop and presence protocols
 
-NodRelio uses an iroh endpoint with a locally persisted secret key when available and ALPN `nodrelio/1`. The N0 preset provides discovery and relay connectivity. The address is the 32-byte public key interpreted as an unsigned big-endian integer, left-padded to 78 decimal digits. The UI groups digits in sixes.
+NodRelio uses an iroh endpoint with a locally persisted secret key when available and ALPN `nodrelio/2` or `nodrelio/1`. The N0 preset provides discovery and relay connectivity. The address is the 32-byte public key interpreted as an unsigned big-endian integer, left-padded to 78 decimal digits. The UI groups digits in sixes.
 
 ## Session negotiation in alpha 3
 

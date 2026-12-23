@@ -51,7 +51,7 @@ With file transfers enabled, either person can use **Send file** or **Request fi
 
 During a session, either person can press **Call**. The other computer plays a ringtone, brings NodRelio to the front and shows **Accept** and **Decline**. An unanswered call stops after 45 seconds. During the call you can mute your microphone, choose a different microphone or speaker under **Sound**, and hang up without ending the session. Set your usual devices in **Settings → Sound**.
 
-Your microphone turns on only after you accept a call, or after the other person answers yours. Calls end with the session. They need a version with voice calls on both computers. With an older version the session works as before and the button is hidden.
+Your microphone turns on only after you accept a call, or after the other person answers yours. Calls end with the session. They need alpha 7 or later on both computers. With an older version the session works as before and the button is hidden.
 
 Speech uses about 25 to 45 kbps in each direction while someone talks and almost nothing during silence. On a slow connection, NodRelio lowers the screen quality and slows file transfers during a call to keep speech clear. Echo and noise reduction are always on. Headphones still give the best result. macOS asks for microphone permission on the first call.
 

@@ -1,6 +1,6 @@
 [package]
 name = "nodrelio"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 edition = "2024"
 description = "Consent-based remote desktop, voice calls and file transfer"
 license = "AGPL-3.0-only"

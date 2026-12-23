@@ -11,7 +11,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"] }
 iroh-base = "1.7"
 rand = "0.8"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
 
 [profile.release]

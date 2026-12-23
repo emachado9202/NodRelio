@@ -51,8 +51,8 @@ def scope(path):
     if path.startswith(("src/", "assets/", "locales/")):
         return DESKTOP
     if path in {
-        "scripts/apple-release.sh", "scripts/check-release-source.sh",
-        "scripts/test-release-source.sh", "scripts/release-assets.sh",
+        "scripts/sign-macs.sh", "scripts/check-release-source.sh",
+        "scripts/test-release-source.sh", "scripts/publish-release.sh",
         "scripts/verify-macs.sh", "scripts/sign-updates.py",
     }:
         return {"release_tools"}

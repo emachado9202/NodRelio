@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify locally notarized ZIPs before signing the updater manifest.
+# Verify the notarized ZIPs before signing the updater manifest.
 set -euo pipefail
 : "${NODRELIO_APPLE_TEAM_ID:?Missing Apple team identifier}"
 [[ "$NODRELIO_APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]

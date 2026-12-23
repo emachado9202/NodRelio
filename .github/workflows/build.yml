@@ -5,6 +5,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Rehearse Mac signing and notarization without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,10 +81,10 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1024x768x24" env NODRELIO_TEST_XVFB=1 cargo test --locked --release virtual_display -- --ignored
       - name: Build contributor binary
-        if: "!startsWith(github.ref, 'refs/tags/v') || runner.os == 'macOS'"
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: cargo build --locked --release
       - name: Build release with configured service
-        if: startsWith(github.ref, 'refs/tags/v') && runner.os != 'macOS'
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           NODRELIO_OFFICIAL: "1"
@@ -97,7 +102,6 @@ jobs:
       - name: Verify staged update with the actual platform archive
         run: cargo test --release --locked update::tests::staged_release -- --ignored
       - uses: actions/upload-artifact@v7
-        if: runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v')
         with:
           name: nodrelio-${{ matrix.platform }}
           path: dist/*
@@ -155,9 +159,53 @@ jobs:
                   raise SystemExit(f"Unexpected result for {job}")
           PY
 
+  sign:
+    name: Sign and notarize Mac apps
+    if: (github.event_name == 'push' && github.event.created && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/main')
+    needs: [checks, build, server, website]
+    runs-on: macos-15
+    timeout-minutes: 100
+    # Holds the Apple credentials. A maintainer approves every run.
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release source before using the certificate
+        if: github.ref_type == 'tag'
+        run: bash scripts/check-release-source.sh
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: nodrelio-macos-*
+          merge-multiple: true
+      - name: Sign and notarize
+        env:
+          NODRELIO_APPLE_TEAM_ID: ${{ secrets.NODRELIO_APPLE_TEAM_ID }}
+          NODRELIO_APPLE_CERTIFICATE: ${{ secrets.NODRELIO_APPLE_CERTIFICATE }}
+          NODRELIO_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.NODRELIO_APPLE_CERTIFICATE_PASSWORD }}
+          NODRELIO_APPLE_API_KEY: ${{ secrets.NODRELIO_APPLE_API_KEY }}
+          NODRELIO_APPLE_API_KEY_ID: ${{ secrets.NODRELIO_APPLE_API_KEY_ID }}
+          NODRELIO_APPLE_API_ISSUER: ${{ secrets.NODRELIO_APPLE_API_ISSUER }}
+        run: bash scripts/sign-macs.sh
+      - name: Check the Developer ID signatures and Apple tickets
+        env:
+          NODRELIO_APPLE_TEAM_ID: ${{ secrets.NODRELIO_APPLE_TEAM_ID }}
+        run: bash scripts/verify-macs.sh
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: signed-macos
+          path: dist/*
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'push' && github.event.created && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
-    needs: [checks, build, server, website]
+    needs: [checks, build, server, website, sign]
     runs-on: macos-15
     permissions:
       contents: write
@@ -174,13 +222,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: '{nodrelio-linux-*,nodrelio-windows-*,signed-macos}'
           merge-multiple: true
-      - name: Check the pre-staged Developer ID signatures and Apple tickets
+      - name: Check the Developer ID signatures and Apple tickets
         env:
-          GH_TOKEN: ${{ github.token }}
           NODRELIO_APPLE_TEAM_ID: ${{ secrets.NODRELIO_APPLE_TEAM_ID }}
         run: |
-          bash scripts/release-assets.sh fetch
           bash scripts/verify-macs.sh
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Sign desktop update metadata
@@ -192,4 +239,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && shasum -a 256 nodrelio-* > SHA256SUMS)
-          bash scripts/release-assets.sh publish
+          bash scripts/publish-release.sh

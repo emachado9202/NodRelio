@@ -5,9 +5,10 @@ Bug reports, documentation, translations and patches are welcome. Use English fo
 ## Workflow
 
 1. Check existing issues. For protocol changes, open an issue describing compatibility and how users will give consent.
-2. Fork the project, create a short-lived branch and [set up Rust](README.md#build-from-source).
+2. Create a short-lived branch from the latest `main` in your fork or the repository and [set up Rust](README.md#build-from-source).
 3. Make a focused change and add a regression test. Include Cargo.lock if dependencies changed.
-4. Run the checks below. Submit a pull request describing user-visible changes, tested systems and limitations. Use disposable addresses and synthetic data in screenshots.
+4. Run the checks below. Open a pull request against `main` describing user-visible changes, tested systems and limitations. Use disposable addresses and synthetic data in screenshots.
+5. Keep the branch up to date, resolve review conversations and wait for all required checks to pass. Every change, including maintainer and release preparation work, goes through a pull request.
 
 ```sh
 cargo fmt --check
@@ -34,6 +35,6 @@ Use whole messages and stable keys. Keep protocol values independent of visible 
 
 ## Releases
 
-The workflow tests and packages each supported target. Maintainers update the Cargo version and lockfile, then push a matching version tag such as `v0.1.0-alpha.1`. The publishing job requires all builds to pass. Hyphenated versions are marked as prereleases. Never add signing credentials or private connection details to the repository.
+Maintainers update the Cargo version and lockfile in a pull request. After it merges, follow the [release guide](docs/releases.md) to sign and tag the resulting commit on `main`. The publishing job requires all builds to pass. Never add signing credentials or private connection details to the repository.
 
 Contributions are accepted under AGPL-3.0-only. Include attribution and license information for any third-party assets.

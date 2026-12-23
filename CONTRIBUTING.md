@@ -1,0 +1,37 @@
+# Contributing to NodRelio
+
+Bug reports, documentation, translations and patches are welcome. Use English for issues, pull requests and source comments. Report security concerns [privately](SECURITY.md).
+
+## Workflow
+
+1. Check existing issues. For protocol changes, open an issue describing compatibility and how users will give consent.
+2. Fork the project, create a short-lived branch and [set up Rust](README.md#build-from-source).
+3. Make a focused change and add a regression test. Include Cargo.lock if dependencies changed.
+4. Run the checks below. Submit a pull request describing user-visible changes, tested systems and limitations. Use disposable addresses and synthetic data in screenshots.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --release --locked
+```
+
+The default tests use local peers, temporary files and synthetic frames. They do not capture a live desktop or inject input. To explicitly test public address discovery with temporary identities, run the following command.
+
+```sh
+cargo test --locked discover_by_number -- --ignored
+```
+
+For a manual test, use two machines you control. Decline a session, verify the default view-only behavior, then grant control and type into a scratch document. Test both directions of a file transfer, reject an offer, try a duplicate name and interrupt a transfer. Confirm that disconnecting stops screen delivery and control. Include the OS, display scaling and session type in the report.
+
+## Localization
+
+The default catalog is [locales/en.json](locales/en.json). Create a UTF-8 JSON file using the same keys and register its language tag, native name and embedded file in LANGUAGES in [src/i18n.rs](src/i18n.rs). Settings lists registered languages and stores the chosen tag. Unknown languages and missing entries fall back to English.
+
+Use whole messages and stable keys. Keep protocol values independent of visible labels. Test the smallest window size and check long translations. Native file dialogs follow the operating system. Diagnostic messages from the transport and OS may remain in English.
+
+## Releases
+
+The workflow tests and packages each supported target. Maintainers update the Cargo version and lockfile, then push a matching version tag such as `v0.1.0-alpha.1`. The publishing job requires all builds to pass. Hyphenated versions are marked as prereleases. Never add signing credentials or private connection details to the repository.
+
+Contributions are accepted under AGPL-3.0-only. Include attribution and license information for any third-party assets.

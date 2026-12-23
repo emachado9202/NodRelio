@@ -1,4 +1,4 @@
-name: Compilar y verificar
+name: Build and test
 on:
   push:
     branches: [main]
@@ -43,7 +43,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked --release
       - run: cargo build --locked --release
-      - name: Empaquetar
+      - name: Package
         shell: bash
         run: bash package.sh ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
@@ -63,7 +63,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Publicar
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

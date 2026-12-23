@@ -1,0 +1,183 @@
+use crate::wire;
+use anyhow::{Context, Result, ensure};
+use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use image::{ImageReader, codecs::jpeg::JpegEncoder};
+use iroh::endpoint::{RecvStream, SendStream};
+use serde::{Deserialize, Serialize};
+use std::{io::Cursor, time::Duration};
+use tokio::sync::mpsc;
+#[cfg(not(test))]
+use xcap::Monitor;
+
+const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize, Debug)]
+pub enum Input {
+    Move(u16, u16),
+    Button { right: bool, down: bool },
+    Scroll(i8),
+    Text(String),
+    Special(Special),
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub enum Special {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Tab,
+    Backspace,
+    Delete,
+    Escape,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+#[cfg(test)]
+fn capture() -> Result<Vec<u8>> {
+    encode(image::RgbaImage::new(64, 32))
+}
+
+#[cfg(not(test))]
+fn capture() -> Result<Vec<u8>> {
+    let monitors = Monitor::all()?;
+    let screen = monitors
+        .iter()
+        .find(|m| m.is_primary().unwrap_or(false))
+        .or(monitors.first())
+        .context("No display found")?;
+    let image = screen
+        .capture_image()
+        .context("Check screen recording permissions")?;
+    encode(image)
+}
+
+fn encode(image: image::RgbaImage) -> Result<Vec<u8>> {
+    let mut image = image::DynamicImage::ImageRgba8(image);
+    if image.width() > 1600 || image.height() > 1000 {
+        image = image.resize(1600, 1000, image::imageops::FilterType::Nearest);
+    }
+    let mut data = Vec::new();
+    JpegEncoder::new_with_quality(&mut data, 72).encode_image(&image.to_rgb8())?;
+    ensure!(data.len() <= MAX_FRAME, "Frame too large");
+    Ok(data)
+}
+
+fn decode(data: Vec<u8>) -> Result<eframe::egui::ColorImage> {
+    let mut reader = ImageReader::with_format(Cursor::new(data), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1600);
+    limits.max_image_height = Some(1000);
+    limits.max_alloc = Some(24 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode()?.into_rgb8();
+    Ok(eframe::egui::ColorImage::from_rgb(
+        [img.width() as usize, img.height() as usize],
+        &img,
+    ))
+}
+
+pub async fn broadcast(mut tx: SendStream) -> Result<()> {
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let data = tokio::task::spawn_blocking(capture).await??;
+        wire::write(&mut tx, &data).await?;
+    }
+}
+
+pub async fn display(mut rx: RecvStream, ui: &mpsc::Sender<crate::net::Event>) -> Result<()> {
+    loop {
+        let data = wire::read(&mut rx, MAX_FRAME).await?;
+        let image = tokio::task::spawn_blocking(move || decode(data)).await??;
+        ui.send(crate::net::Event::Frame(image)).await?;
+    }
+}
+
+fn apply(device: &mut Enigo, event: Input) -> Result<()> {
+    use Special::*;
+    match event {
+        Input::Move(x, y) => {
+            let (w, h) = device.main_display()?;
+            let scale =
+                |value: u16, size: i32| (i64::from(value) * i64::from(size - 1) / 65535) as i32;
+            device.move_mouse(scale(x, w), scale(y, h), Coordinate::Abs)?;
+        }
+        Input::Button { right, down } => device.button(
+            if right { Button::Right } else { Button::Left },
+            if down {
+                Direction::Press
+            } else {
+                Direction::Release
+            },
+        )?,
+        Input::Scroll(lines) => device.scroll(i32::from(lines.clamp(-10, 10)), Axis::Vertical)?,
+        Input::Text(text) => {
+            ensure!(
+                text.len() <= 512 && !text.chars().any(char::is_control),
+                "Invalid text"
+            );
+            device.text(&text)?;
+        }
+        Input::Special(key) => device.key(
+            match key {
+                Up => Key::UpArrow,
+                Down => Key::DownArrow,
+                Left => Key::LeftArrow,
+                Right => Key::RightArrow,
+                Enter => Key::Return,
+                Tab => Key::Tab,
+                Backspace => Key::Backspace,
+                Delete => Key::Delete,
+                Escape => Key::Escape,
+                Home => Key::Home,
+                End => Key::End,
+                PageUp => Key::PageUp,
+                PageDown => Key::PageDown,
+            },
+            Direction::Click,
+        )?,
+    }
+    Ok(())
+}
+
+// Keep native handles on one thread. A disconnected session discards queued input.
+pub async fn control(mut rx: RecvStream, enabled: bool) -> Result<()> {
+    if !enabled {
+        let _: Input = wire::recv(&mut rx).await?;
+        anyhow::bail!("Control denied");
+    }
+    let (input, mut commands) = mpsc::channel(8);
+    let mut worker = tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut device =
+            Enigo::new(&Settings::default()).context("Check accessibility permissions")?;
+        while let Some(event) = commands.blocking_recv() {
+            if commands.is_closed() {
+                break;
+            }
+            apply(&mut device, event)?;
+        }
+        Ok(())
+    });
+    tokio::select! {
+        result = &mut worker => result?,
+        result = async {
+            loop {
+                let event:Input = wire::recv(&mut rx).await?;
+                input.send(event).await?;
+            }
+        } => result
+    }
+}
+
+#[test]
+fn bounded_jpeg_roundtrip() {
+    let data = encode(image::RgbaImage::new(1800, 900)).unwrap();
+    assert_eq!(decode(data).unwrap().size, [1600, 800]);
+    assert!(decode(vec![0; 100]).is_err());
+}

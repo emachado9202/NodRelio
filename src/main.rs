@@ -1,9 +1,24 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod address;
+mod desktop;
+mod files;
+mod i18n;
+mod net;
+mod ui;
+mod wire;
 
-fn main() -> anyhow::Result<()> {
-    let id = iroh::SecretKey::generate().public();
-    let number = address::format(id);
-    assert_eq!(address::parse(&number)?, id);
-    println!("NodRelio · Prueba de dirección temporal\n{number}");
-    Ok(())
+use eframe::egui;
+
+#[tokio::main]
+async fn main() -> eframe::Result {
+    eframe::run_native(
+        "NodRelio",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([820., 590.])
+                .with_min_inner_size([560., 540.]),
+            ..Default::default()
+        },
+        Box::new(|cc| Ok(Box::new(ui::App::new(cc)))),
+    )
 }

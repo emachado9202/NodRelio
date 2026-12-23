@@ -13,7 +13,7 @@ npm run build
 python3 -m http.server 8080 --bind 127.0.0.1 --directory dist
 ```
 
-Open [localhost](http://127.0.0.1:8080/). The static HTML contains the four package links, metadata, FAQs and structured data. The local build defaults to alpha 3. To preview the current public packages, set `RELEASES_FILE` to a JSON file produced by `gh api repos/emachado9202/NodRelio/releases`.
+Open [localhost](http://127.0.0.1:8080/). The static HTML contains the four package links, metadata, FAQs and structured data. The local build defaults to alpha 4. To preview the current public packages, set `RELEASES_FILE` to a JSON file produced by `gh api repos/emachado9202/NodRelio/releases`.
 
 ## Deployment
 

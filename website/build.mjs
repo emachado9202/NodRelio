@@ -11,7 +11,7 @@ const targets = [
 ]
 const packages = targets.map((t) => 'nodrelio-' + t[3])
 const releasePattern = /^v\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/
-let tag = 'v0.1.0-alpha.3'
+let tag = 'v0.1.0-alpha.4'
 if (process.env.RELEASES_FILE) {
   const releases = JSON.parse(await readFile(process.env.RELEASES_FILE, 'utf8'))
   const complete = releases.filter(

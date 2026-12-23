@@ -27,6 +27,23 @@ Linux CI also runs a separate opt-in capture and input test inside a disposable 
 
 For a manual test, use two machines you control. Decline a session, verify the default view-only behavior, then grant control and type into a scratch document. Test both directions of a file transfer, reject an offer, try a duplicate name and interrupt a transfer. Confirm that disconnecting stops screen delivery and control. Include the OS, display scaling and session type in the report.
 
+## How CI selects checks
+
+Every pull request must pass **CI checks**. The `changes` job lists the selected checks in its summary. A pull request touching several components runs the combined set. Renames count as both a deletion and an addition.
+
+| Changed files | Checks |
+| --- | --- |
+| Desktop Rust code, root Cargo files, shared artwork or translations | Linux, Windows and both Mac architectures |
+| Linux launcher, Windows icon or Mac icon | Affected platforms only |
+| Server code and server Cargo files | Server formatting and tests |
+| Website, Pages workflow or `docs/home.png` | Website tests and preview build. Pages builds and deploys after merge |
+| `website/mark.svg` | Website and Linux |
+| Release scripts | Release tooling checks without signing. Shared packaging changes also run desktop builds |
+| Documentation only | Selection tests and package document checks |
+| CI selection logic, build workflow or unrecognized paths | Full suite |
+
+Version tags and manual **Build and test** runs always select the full suite. Only an eligible version tag push can publish a release. When adding a new component or shared input, update [the selection rules](scripts/ci_scope.py) and run `python3 -B scripts/test_ci_scope.py`.
+
 ## Localization
 
 The default catalog is [locales/en.json](locales/en.json). Create a UTF-8 JSON file using the same keys and register its language tag, native name and embedded file in LANGUAGES in [src/i18n.rs](src/i18n.rs). Settings lists registered languages and stores the chosen tag. Unknown languages and missing entries fall back to English.

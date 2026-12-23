@@ -3,7 +3,7 @@
 [![Build and test](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml/badge.svg)](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml)
 [![License AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
-NodRelio is a Rust desktop app for helping someone at another computer. Share the main display, grant mouse and keyboard control, or exchange individual files. Each session starts with local approval. There is no account or built-in session time limit.
+NodRelio is a Rust desktop app for helping someone at another computer. Share the main display, grant mouse and keyboard control, or exchange individual files. Manual approval is the default. Device owners can also enable password access. There is no account or built-in session time limit.
 
 **Alpha software.** Use it on test machines with people you trust. Anyone with remote control can operate your applications, including file dialogs. Read the [security notes](SECURITY.md) before connecting.
 
@@ -13,7 +13,7 @@ NodRelio is a Rust desktop app for helping someone at another computer. Share th
 
 ## Install
 
-Download the archive for each computer from [Releases](https://github.com/emachado9202/NodRelio/releases), check its SHA-256 digest against SHA256SUMS and extract it. The archives are portable and do not install a background service.
+Download the archive for each computer from [Releases](https://github.com/emachado9202/NodRelio/releases), check its SHA-256 digest against SHA256SUMS and extract it. The archives are portable. Background operation and login registration are opt-in.
 
 | System | Archive | Start |
 | --- | --- | --- |
@@ -35,6 +35,24 @@ Windows builds are unsigned. macOS builds have an ad hoc signature and are not n
 
 With file transfers enabled, either person can use **Send file** or **Request file**. The sender chooses a file and the recipient chooses a folder. Requests never enumerate remote folders. Transfers are limited to 4 GiB per file. Existing files are preserved. Choose a simple name with letters, digits, spaces, dots, underscores, hyphens or parentheses.
 
+## Settings in alpha 3
+
+### General
+
+Enable **Keep NodRelio in the system tray** to stay available after closing the window. Closing ends a pending or active session. New manual requests bring the approval window forward. Use **Show NodRelio** or **Quit NodRelio** from the system tray or macOS menu bar.
+
+**Start in the tray when I sign in** registers an optional login service for the current user. Turn it off to remove the registration. Move the app to a permanent location before enabling it. The service runs in a signed-in desktop session through a macOS LaunchAgent, Windows user startup entry or Linux XDG autostart. Linux needs a StatusNotifierItem-compatible tray. If the tray cannot be created, the window stays accessible. Login before the desktop starts and unlocking the OS are outside the app's scope.
+
+### Access
+
+**Manual** is the default. To allow password sessions on a device you own, choose **Set up unattended access**, enter a unique passphrase of 15–128 characters twice, select the permissions and save. Screen viewing is included. Mouse and keyboard control and file transfers are optional. Password sessions display a visible connection indicator and Disconnect button.
+
+On a second device running alpha 3, connect to the host and choose **Request access** for manual approval or **Connect with password**. A valid password starts a session with the saved permissions. The password is never remembered by the viewer. Use **Switch to Manual and remove password** on the host to revoke future password access. The app must be running. Legacy peers can request manual approval only.
+
+### Permissions
+
+Check screen sharing and input permissions on the host. macOS exposes permission requests and links to the corresponding System Settings panels. Approve changes there and restart NodRelio if necessary. Windows reports access to the interactive desktop. Linux checks X11 and XTEST. These checks cannot guarantee access to every window or override OS restrictions.
+
 ## Reconnect to a recent device
 
 After the other person approves an outgoing session, the computer appears under **Recent sessions**. Select its card to send a new request. The host still needs to approve every session. The screenshot above uses sample devices.
@@ -50,7 +68,7 @@ The 78-digit address encodes a public key in decimal. Spaces are optional. NodRe
 
 [Obtain a source copy](https://github.com/emachado9202/NodRelio) and see [the protocol](docs/protocol.md) for details. NodRelio uses iroh's public discovery and relay services and tries to establish a direct QUIC path. Availability and performance depend on those services and your network. No separate NodRelio server is required.
 
-This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, audio, unattended access and resumable transfers are outside this alpha.
+This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, audio and resumable transfers are outside this alpha.
 
 ## Build from source
 

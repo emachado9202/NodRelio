@@ -1,4 +1,5 @@
 use crate::{
+    access::{self, Gate, Secret},
     desktop::{self, Input},
     files, presence, wire,
 };
@@ -15,6 +16,7 @@ use tokio::{
     time::timeout,
 };
 
+const AUTH_ALPN: &[u8] = b"nodrelio/2";
 pub const ALPN: &[u8] = b"nodrelio/1";
 type Ui = mpsc::Sender<Event>;
 
@@ -27,6 +29,14 @@ pub struct Access {
 pub enum Event {
     Ready(EndpointId, bool),
     Online,
+    Choose {
+        code: String,
+        choose: oneshot::Sender<Option<Secret>>,
+        stop: oneshot::Sender<()>,
+    },
+    Direct {
+        stop: oneshot::Sender<()>,
+    },
     Verify {
         code: String,
         approve: Option<oneshot::Sender<Access>>,
@@ -53,11 +63,21 @@ pub async fn run(
     ui: Ui,
     dials: mpsc::Receiver<EndpointId>,
     worker: presence::Worker,
+    gate: Gate,
 ) -> Result<()> {
     let identity = crate::identity::Identity::local();
-    let mut builder =
-        Endpoint::builder(presets::N0).alpns(vec![ALPN.to_vec(), presence::ALPN.to_vec()]);
+    let mut builder = Endpoint::builder(presets::N0).alpns(vec![
+        ALPN.to_vec(),
+        AUTH_ALPN.to_vec(),
+        presence::ALPN.to_vec(),
+    ]);
     if let Some(id) = &identity {
+        if gate.load(&id.directory, id.key.public()).is_err() {
+            ui.send(Event::Notice(
+                "Access settings could not be loaded. Manual approval is required.".into(),
+            ))
+            .await?;
+        }
         builder = builder.secret_key(id.key.clone());
     }
     let ep = builder.bind().await?;
@@ -66,7 +86,7 @@ pub async fn run(
     tokio::pin!(online);
     let network = async {
         tokio::select! {
-            result = serve(&ep, &ui, dials) => result,
+            result = serve(&ep, &ui, dials,&gate) => result,
             _ = worker.run(&ep) => Ok(()),
         }
     };
@@ -82,7 +102,12 @@ pub async fn run(
     result
 }
 
-async fn serve(ep: &Endpoint, ui: &Ui, mut dials: mpsc::Receiver<EndpointId>) -> Result<()> {
+async fn serve(
+    ep: &Endpoint,
+    ui: &Ui,
+    mut dials: mpsc::Receiver<EndpointId>,
+    gate: &Gate,
+) -> Result<()> {
     // Handshakes and presence replies must stay responsive during the single desktop session.
     const MAX_PENDING: usize = 16;
     let mut accepts = tokio::task::JoinSet::new();
@@ -94,12 +119,18 @@ async fn serve(ep: &Endpoint, ui: &Ui, mut dials: mpsc::Receiver<EndpointId>) ->
             Some(peer) = dials.recv(), if active.is_empty() => {
                 let ep = ep.clone();
                 let ui = ui.clone();
+                let policy=gate.clone();
                 active.spawn(async move {
-                    let attempt = timeout(Duration::from_secs(25), ep.connect(peer, ALPN)).await;
+                    let attempt = timeout(Duration::from_secs(25), async {
+                        match ep.connect(peer, AUTH_ALPN).await {
+                            Ok(c) => Ok(c),
+                            Err(_) => ep.connect(peer, ALPN).await,
+                        }
+                    }).await;
                     let Ok(Ok(c)) = attempt else {
                         return "Could not reach this address. Check the number and try again.".into();
                     };
-                    connected(c, false, ui).await
+                    connected(c, false, ui,policy).await
                 });
             }
             Some(incoming) = ep.accept() => {
@@ -118,8 +149,8 @@ async fn serve(ep: &Endpoint, ui: &Ui, mut dials: mpsc::Receiver<EndpointId>) ->
                     presence::ALPN if replies.len() < MAX_PENDING => {
                         replies.spawn(timeout(Duration::from_secs(4), presence::reply(c, busy)));
                     }
-                    ALPN if !busy => {
-                        active.spawn(connected(c, true, ui.clone()));
+                    ALPN | AUTH_ALPN if !busy => {
+                        active.spawn(connected(c, true, ui.clone(), gate.clone()));
                     }
                     _ => c.close(1u32.into(), b"busy"),
                 }
@@ -132,8 +163,8 @@ async fn serve(ep: &Endpoint, ui: &Ui, mut dials: mpsc::Receiver<EndpointId>) ->
     }
 }
 
-async fn connected(conn: Connection, host: bool, ui: Ui) -> String {
-    let result = session(&conn, host, &ui).await;
+async fn connected(conn: Connection, host: bool, ui: Ui, gate: Gate) -> String {
+    let result = session(&conn, host, &ui, &gate).await;
     conn.close(0u32.into(), b"closed");
     match result {
         Ok(()) => "Session ended".to_owned(),
@@ -149,20 +180,33 @@ fn verification(conn: &Connection) -> Result<String> {
     Ok(format!("{:04} {:04}", code / 10000, code % 10000))
 }
 
-async fn session(conn: &Connection, host: bool, ui: &Ui) -> Result<()> {
+async fn session(conn: &Connection, host: bool, ui: &Ui, gate: &Gate) -> Result<()> {
     let (stop, cancel) = oneshot::channel();
     tokio::select! {
-        result = exchange(conn,host,ui,stop) => result,
+        result = exchange(conn, host, ui, stop, gate) => result,
         _ = cancel => Ok(()),
         _ = conn.closed() => Ok(()),
     }
 }
 
-async fn exchange(conn: &Connection, host: bool, ui: &Ui, stop: oneshot::Sender<()>) -> Result<()> {
+#[derive(Serialize, Deserialize)]
+enum Method {
+    Request,
+    Password,
+}
+
+async fn exchange(
+    conn: &Connection,
+    host: bool,
+    ui: &Ui,
+    stop: oneshot::Sender<()>,
+    gate: &Gate,
+) -> Result<()> {
     let code = verification(conn)?;
     let wait = Duration::from_secs(90);
+    let modern = conn.alpn() == AUTH_ALPN;
     let (mut tx, rx, access) = if host {
-        let (mut tx, rx) = timeout(Duration::from_secs(6), async {
+        let (mut tx, mut rx) = timeout(Duration::from_secs(6), async {
             let (tx, mut rx) = conn.accept_bi().await?;
             ensure!(
                 wire::recv::<String>(&mut rx).await? == "view",
@@ -171,25 +215,63 @@ async fn exchange(conn: &Connection, host: bool, ui: &Ui, stop: oneshot::Sender<
             Ok::<_, anyhow::Error>((tx, rx))
         })
         .await??;
-        let (approve, answer) = oneshot::channel();
-        ui.send(Event::Verify {
-            code,
-            approve: Some(approve),
-            stop,
-        })
-        .await?;
-        let access = timeout(wait, answer).await?.context("Declined")?;
+        let offer = modern && gate.permissions().is_some();
+        if modern {
+            wire::send(&mut tx, &offer).await?;
+        }
+        let method = if offer {
+            timeout(wait, wire::recv::<Method>(&mut rx)).await??
+        } else {
+            Method::Request
+        };
+        let access = match method {
+            Method::Request => {
+                let (approve, answer) = oneshot::channel();
+                ui.send(Event::Verify {
+                    code,
+                    approve: Some(approve),
+                    stop,
+                })
+                .await?;
+                timeout(wait, answer).await?.context("Declined")?
+            }
+            Method::Password => {
+                let grant =
+                    timeout(Duration::from_secs(20), gate.verify(conn, &mut tx, &mut rx)).await??;
+                ui.send(Event::Direct { stop }).await?;
+                grant
+            }
+        };
         wire::send(&mut tx, &access).await?;
         (tx, rx, access)
     } else {
         let (mut tx, mut rx) = conn.open_bi().await?;
         wire::send(&mut tx, &"view").await?;
-        ui.send(Event::Verify {
-            code,
-            approve: None,
-            stop,
-        })
-        .await?;
+        let offer =
+            modern && timeout(Duration::from_secs(8), wire::recv::<bool>(&mut rx)).await??;
+        if offer {
+            let (choose, answer) = oneshot::channel();
+            ui.send(Event::Choose { code, choose, stop }).await?;
+            match timeout(wait, answer).await?? {
+                Some(password) => {
+                    wire::send(&mut tx, &Method::Password).await?;
+                    timeout(
+                        Duration::from_secs(20),
+                        access::prove(conn, &mut tx, &mut rx, password),
+                    )
+                    .await?
+                    .context("Password access failed. Check the password or try again later.")?;
+                }
+                None => wire::send(&mut tx, &Method::Request).await?,
+            }
+        } else {
+            ui.send(Event::Verify {
+                code,
+                approve: None,
+                stop,
+            })
+            .await?;
+        }
         let access = timeout(wait, wire::recv::<Access>(&mut rx)).await??;
         (tx, rx, access)
     };
@@ -249,7 +331,7 @@ mod tests {
     fn start(c: Connection, host: bool) -> Events {
         let (tx, rx) = mpsc::channel(8);
         tokio::spawn(async move {
-            if let Err(e) = session(&c, host, &tx).await {
+            if let Err(e) = session(&c, host, &tx, &Gate::default()).await {
                 eprintln!("{e:?}");
             }
             c.close(0u32.into(), b"test finished");
@@ -265,10 +347,139 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn password_or_manual_and_revocation() -> Result<()> {
+        let host = Endpoint::builder(presets::Minimal)
+            .alpns(vec![AUTH_ALPN.to_vec()])
+            .bind()
+            .await?;
+        let viewer = Endpoint::bind(presets::Minimal).await?;
+        let dir = tempfile::tempdir()?;
+        let password = "a mock passphrase for tests";
+        let grant = Access {
+            control: false,
+            files: true,
+        };
+        let gate = Gate::default();
+        gate.load(dir.path(), host.id())?;
+        assert_eq!(gate.permissions(), None);
+        assert!(gate.configure("short", grant).is_err());
+        gate.configure(password, grant)?;
+        let gate = Gate::default();
+        gate.load(dir.path(), host.id())?;
+        assert_eq!(gate.permissions(), Some(grant));
+        let addr = host.addr();
+        let (tx, mut events) = mpsc::channel(8);
+        let (_dial, rx) = mpsc::channel(1);
+        let policy = gate.clone();
+        let server = tokio::spawn(async move { serve(&host, &tx, rx, &policy).await });
+        let connect = || viewer.connect(addr.clone(), AUTH_ALPN);
+        let mut client = start(timeout(Duration::from_secs(8), connect()).await??, false);
+        let Event::Choose {
+            choose,
+            stop: _hold,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!()
+        };
+        assert!(events.try_recv().is_err());
+        choose.send(Some(Secret::new(password.into()))).unwrap();
+        let Event::Direct { stop } = next(&mut events).await else {
+            panic!()
+        };
+        let Event::Active {
+            input: _hi,
+            queue: _hq,
+            access,
+            ..
+        } = next(&mut events).await
+        else {
+            panic!()
+        };
+        assert_eq!(access, grant);
+        let Event::Active {
+            input: _vi,
+            queue: _vq,
+            access,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!()
+        };
+        assert_eq!(access, grant);
+        assert!(matches!(next(&mut client).await, Event::Frame(_)));
+        stop.send(()).unwrap();
+        assert!(matches!(next(&mut events).await, Event::End(_)));
+
+        let mut client = start(connect().await?, false);
+        let Event::Choose {
+            choose,
+            stop: _hold,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!()
+        };
+        choose
+            .send(Some(Secret::new("wrong password for test".into())))
+            .unwrap();
+        assert!(matches!(next(&mut events).await, Event::End(_)));
+        assert!(client.recv().await.is_none());
+
+        let mut client = start(connect().await?, false);
+        let Event::Choose {
+            choose,
+            stop: _hold,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!()
+        };
+        choose.send(None).unwrap();
+        let Event::Verify {
+            stop,
+            approve: Some(_answer),
+            ..
+        } = next(&mut events).await
+        else {
+            panic!()
+        };
+        stop.send(()).unwrap();
+        assert!(matches!(next(&mut events).await, Event::End(_)));
+        gate.manual()?;
+        assert!(!dir.path().join("access-v1.json").exists());
+        let mut client = start(connect().await?, false);
+        let Event::Verify {
+            stop: _hold,
+            approve: None,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!()
+        };
+        let Event::Verify {
+            stop,
+            approve: Some(_answer),
+            ..
+        } = next(&mut events).await
+        else {
+            panic!()
+        };
+        stop.send(()).unwrap();
+        assert!(matches!(next(&mut events).await, Event::End(_)));
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn presence_does_not_prompt_or_disrupt_sessions() -> Result<()> {
         use presence::Status;
         let host = Endpoint::builder(presets::Minimal)
-            .alpns(vec![ALPN.to_vec(), presence::ALPN.to_vec()])
+            .alpns(vec![
+                ALPN.to_vec(),
+                AUTH_ALPN.to_vec(),
+                presence::ALPN.to_vec(),
+            ])
             .bind()
             .await?;
         let viewer = Endpoint::bind(presets::Minimal).await?;
@@ -276,7 +487,7 @@ mod tests {
         let addr = host.addr();
         let (tx, mut events) = mpsc::channel(8);
         let (_dial, rx) = mpsc::channel(1);
-        let server = tokio::spawn(async move { serve(&host, &tx, rx).await });
+        let server = tokio::spawn(async move { serve(&host, &tx, rx, &Gate::default()).await });
         assert_eq!(
             presence::check(&viewer, addr.clone()).await?,
             Status::Available
@@ -508,7 +719,11 @@ async fn discover_by_number() -> Result<()> {
 async fn presence_by_number() -> Result<()> {
     timeout(Duration::from_secs(45), async {
         let host = Endpoint::builder(presets::N0)
-            .alpns(vec![ALPN.to_vec(), presence::ALPN.to_vec()])
+            .alpns(vec![
+                ALPN.to_vec(),
+                AUTH_ALPN.to_vec(),
+                presence::ALPN.to_vec(),
+            ])
             .bind()
             .await?;
         let client = Endpoint::bind(presets::N0).await?;
@@ -516,7 +731,7 @@ async fn presence_by_number() -> Result<()> {
         let remote = crate::address::parse(&crate::address::format(host.id()))?;
         let (ui, mut events) = mpsc::channel(4);
         let (_dial, dials) = mpsc::channel(1);
-        let server = tokio::spawn(async move { serve(&host, &ui, dials).await });
+        let server = tokio::spawn(async move { serve(&host, &ui, dials, &Gate::default()).await });
         let (mut monitor, worker) = presence::channel();
         tokio::time::sleep(Duration::from_secs(3)).await;
         monitor.update(vec![remote], false);

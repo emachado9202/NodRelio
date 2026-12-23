@@ -9,6 +9,7 @@ use std::{
 
 pub struct Identity {
     pub key: SecretKey,
+    pub directory: std::path::PathBuf,
     // Keep the lock across the endpoint's lifetime. A second process gets a temporary ID.
     _lock: File,
 }
@@ -72,7 +73,11 @@ impl Identity {
             file.persist_noclobber(path)?;
             key
         };
-        Ok(Self { key, _lock: lock })
+        Ok(Self {
+            key,
+            directory: dir.to_path_buf(),
+            _lock: lock,
+        })
     }
 }
 

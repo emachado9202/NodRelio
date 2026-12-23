@@ -13,7 +13,7 @@ Use [GitHub private vulnerability reporting](https://github.com/emachado9202/Nod
 - Remote input grants substantial authority. The operator can use your account, applications and file dialogs. Disabling the transfer protocol cannot prevent access to files through other applications. Prefer view only and stay present.
 - File transfers require a local file or directory choice. Treat received content as untrusted. Avoid system folders and never run unexpected downloads.
 - Public discovery and relay operators may observe network metadata, endpoint identifiers and timing. Peers can learn one another's network addresses. QUIC protects session traffic in transit.
-- Use Disconnect or F12 with the window focused. Close NodRelio to stop listening. Actions already taken by the other person cannot be undone by disconnecting.
+- Use Disconnect or F12 with the window focused. Choose Quit NodRelio from the tray, or close the app with tray mode disabled, to stop listening. Actions already taken by the other person cannot be undone by disconnecting.
 
 ## Device identity and recent sessions
 
@@ -28,3 +28,11 @@ The private key is stored as a local file protected by user account permissions.
 The local history stores peer public addresses, optional names, favorites and their order. It does not store screen previews, verification codes or session permissions. Remove a card to forget the device. This does not revoke another person's copy of your public address.
 
 Anyone with the address and a compatible client can query whether the app is available or busy. A check establishes a short encrypted connection and can reveal network addresses and timing to the peer. Disable automatic checks in Settings to avoid contacting your saved devices in the background. A successful status check grants no desktop or file permissions.
+
+## Password sessions and background operation
+
+Manual approval is the default. Only enable unattended access on a computer you own and administer. Anyone with the address and correct password can see your desktop while NodRelio is available and can use every capability you selected. Keep view-only access unless control is essential. Choose a unique, long passphrase and share it through a trusted channel.
+
+The host stores an OPAQUE setup and registration record, its device ID and grants in `access-v1.json` alongside the identity key. Protect this file and its backups. An attacker who obtains the local secret files may attempt offline guesses. On the host, switch back to Manual to remove the registration. If you lose the password, quit the app and remove that file locally. Corrupt settings or a temporary identity default to manual approval. No passwords or proofs are stored in recents.
+
+Closing the window ends the current session. With tray mode enabled the app keeps accepting new requests. Use Quit NodRelio to go offline. Turn off automatic startup before moving or uninstalling the app. The login entry does not grant administrative privileges or bypass the lock screen.

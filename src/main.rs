@@ -1,13 +1,18 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod access;
 mod address;
+mod background;
 mod cards;
 mod desktop;
 mod files;
 mod i18n;
 mod identity;
 mod net;
+mod permissions;
 mod presence;
 mod recent;
+mod settings;
+mod tray;
 mod ui;
 mod wire;
 

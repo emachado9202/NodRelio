@@ -1,8 +1,16 @@
-# NodRelio protocol v1
+# NodRelio desktop and presence protocols
 
 NodRelio uses an iroh endpoint with a locally persisted secret key when available and ALPN `nodrelio/1`. The N0 preset provides discovery and relay connectivity. The address is the 32-byte public key interpreted as an unsigned big-endian integer, left-padded to 78 decimal digits. The UI groups digits in sixes.
 
-## Session lifecycle
+## Session negotiation in alpha 3
+
+New clients try ALPN `nodrelio/2` first. Version 1 remains manual only. After the initial view request on version 2, the host sends a boolean indicating whether the password option is available. When false, the normal approval flow follows. When true, the viewer has 90 seconds to select Request or Password. A request uses the same manual flow as version 1. An authentication failure closes the connection.
+
+Password sessions use the opaque-ke library with Ristretto255, TripleDH, SHA-512 and Argon2. Registration occurs locally on the host. The credential identifier is the device public key. The OPAQUE context is a 32-byte TLS exporter value for this connection with label `EXPORTER-NodRelio-OPAQUE-v1` and empty context. Three binary length-prefixed messages carry the credential request, response and finalization. Each message is capped at 1024 bytes. The exchange times out after 20 seconds. The host checks that the active registration still matches before granting its saved permissions.
+
+The host limits attempts globally across peers. Each challenge counts even if the viewer disconnects. The first four attempts impose a one-second minimum interval, then 60 seconds between attempts until successful authentication, password replacement or app restart. Manual approval remains available during cooldown.
+
+## Manual session lifecycle
 
 The viewer opens a bidirectional QUIC stream and sends the JSON string `"view"`. Messages have a four-byte big-endian length followed by the payload. JSON payloads are limited to 8192 bytes.
 

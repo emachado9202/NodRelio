@@ -1,10 +1,13 @@
 use crate::{
+    access::{Gate, Secret},
     address,
+    background::Background,
     desktop::{Input, Special},
     i18n::{LANGUAGES, Language},
     net::{self, Access, Event},
     presence,
     recent::History,
+    settings::Settings,
 };
 use eframe::egui::{self, *};
 use iroh::EndpointId;
@@ -23,6 +26,9 @@ struct Session {
     host: bool,
     code: String,
     checked: bool,
+    choose: Option<oneshot::Sender<Option<Secret>>>,
+    password: Secret,
+    direct: bool,
     access: Access,
     approve: Option<oneshot::Sender<Access>>,
     stop: Option<oneshot::Sender<()>>,
@@ -44,6 +50,9 @@ pub struct App {
     editing: Option<(EndpointId, String)>,
     online: bool,
     settings: bool,
+    preferences: Settings,
+    gate: Gate,
+    background: Background,
     language: Language,
     target: String,
     connecting: bool,
@@ -92,7 +101,10 @@ impl App {
             ..Default::default()
         };
         style.visuals.override_text_color = Some(INK);
-        style.visuals.selection.bg_fill = BLUE;
+        style.visuals.selection.bg_fill = Color32::from_rgb(213, 225, 255);
+        style
+            .text_styles
+            .insert(TextStyle::Small, FontId::proportional(13.));
         style.spacing.button_padding = vec2(14., 9.);
         style.spacing.item_spacing = vec2(9., 9.);
         style
@@ -102,11 +114,25 @@ impl App {
             .text_styles
             .insert(TextStyle::Button, FontId::proportional(14.));
         cc.egui_ctx.set_style(style);
-        let (ui, events) = mpsc::channel(8);
+        let background = Background::new(cc, language);
+        let gate = Gate::default();
+        let policy = gate.clone();
+        let (ui, mut incoming) = mpsc::channel(8);
+        let (forward, events) = mpsc::channel(8);
+        let ctx = cc.egui_ctx.clone();
+        // Wake the native event loop even when hidden and no repaint timer is running.
+        tokio::spawn(async move {
+            while let Some(event) = incoming.recv().await {
+                if forward.send(event).await.is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
         let (dial, dials) = mpsc::channel(1);
         let (monitor, worker) = presence::channel();
         tokio::spawn(async move {
-            if let Err(e) = net::run(ui.clone(), dials, worker).await {
+            if let Err(e) = net::run(ui.clone(), dials, worker, policy).await {
                 let _ = ui.send(Event::End(e.to_string())).await;
             }
         });
@@ -119,6 +145,9 @@ impl App {
             auto_check: cc.storage.and_then(|s| s.get_string("presence")).as_deref() != Some("off"),
             online: false,
             settings: false,
+            gate,
+            background,
+            preferences: Settings::default(),
             language,
             target: String::new(),
             connecting: false,
@@ -141,11 +170,46 @@ impl App {
                     self.persistent = persistent;
                 }
                 Event::Online => self.online = true,
+                Event::Choose { code, choose, stop } => {
+                    self.notice.clear();
+                    self.preferences.clear();
+                    self.settings = false;
+                    self.editing = None;
+                    if self.background.hidden {
+                        let _ = stop.send(());
+                        continue;
+                    }
+                    *s = Session {
+                        code,
+                        choose: Some(choose),
+                        stop: Some(stop),
+                        ..Default::default()
+                    };
+                    self.background.show(ctx);
+                }
+                Event::Direct { stop } => {
+                    self.notice.clear();
+                    self.preferences.clear();
+                    self.settings = false;
+                    self.editing = None;
+                    *s = Session {
+                        host: true,
+                        direct: true,
+                        stop: Some(stop),
+                        ..Default::default()
+                    };
+                    self.background.show(ctx);
+                }
                 Event::Verify {
                     code,
                     approve,
                     stop,
                 } => {
+                    if self.background.hidden && approve.is_none() {
+                        let _ = stop.send(());
+                        continue;
+                    }
+                    self.preferences.clear();
                     self.notice.clear();
                     self.settings = false;
                     self.editing = None;
@@ -156,9 +220,12 @@ impl App {
                         stop: Some(stop),
                         ..Default::default()
                     };
-                    ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
-                        UserAttentionType::Informational,
-                    ));
+                    self.background.show(ctx);
+                    if s.host {
+                        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(
+                            WindowLevel::AlwaysOnTop,
+                        ));
+                    }
                 }
                 Event::Active {
                     remote,
@@ -166,6 +233,7 @@ impl App {
                     input,
                     queue,
                 } => {
+                    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     if !s.host {
                         self.history.remember(remote);
                     }
@@ -180,6 +248,7 @@ impl App {
                     }
                 },
                 Event::End(msg) => {
+                    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     self.connecting = false;
                     *s = Session::default();
                     self.notice = msg;
@@ -206,6 +275,9 @@ impl App {
                 );
             }
             ui.label(RichText::new("NodRelio").strong().size(23.));
+            if self.gate.permissions().is_some() {
+                ui.colored_label(RED, l.text("unattended"));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.session.stop.is_none() && ui.button(l.text("settings")).clicked() {
                     self.settings = !self.settings;
@@ -377,6 +449,7 @@ impl App {
         let ids = if self.auto_check
             && self.id.is_some()
             && !self.connecting
+            && !self.background.hidden
             && self.session.stop.is_none()
             && self.session.input.is_none()
         {
@@ -430,6 +503,48 @@ impl App {
         let l = self.language;
         let s = &mut self.session;
         card(ui, |ui| {
+            if s.choose.is_some() {
+                title(ui, l.text("choose_method"), l.text("choose_hint"));
+                let mut manual = ui.button(l.text("request_access")).clicked();
+                ui.separator();
+                ui.label(l.text("password"));
+                let input = ui.add(
+                    TextEdit::singleline(&mut *s.password)
+                        .password(true)
+                        .char_limit(128)
+                        .desired_width(340.),
+                );
+                let mut direct = false;
+                ui.horizontal(|ui| {
+                    direct = !s.password.is_empty()
+                        && (ui.button(l.text("password_connect")).clicked()
+                            || (input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))));
+                    if s.password.is_empty() {
+                        ui.add_enabled(false, Button::new(l.text("password_connect")));
+                    }
+                    if ui.button(l.text("cancel")).clicked() {
+                        s.disconnect();
+                        manual = false;
+                        direct = false;
+                    }
+                });
+                if (manual || direct)
+                    && let Some(choose) = s.choose.take()
+                {
+                    let password = std::mem::take(&mut s.password);
+                    s.direct = direct;
+                    let _ = choose.send(direct.then_some(password));
+                }
+                return;
+            }
+            if s.direct {
+                ui.spinner();
+                ui.label(l.text("authenticating"));
+                if ui.button(l.text("cancel")).clicked() {
+                    s.disconnect();
+                }
+                return;
+            }
             title(
                 ui,
                 l.text(if s.host { "incoming" } else { "pending" }),
@@ -479,6 +594,9 @@ impl App {
                 s.disconnect();
             }
             ui.strong(l.text(if s.host { "hosting" } else { "viewing" }));
+            if s.direct {
+                ui.colored_label(RED, l.text("password_session"));
+            }
             ui.colored_label(
                 MUTED,
                 l.text(if s.access.control {
@@ -588,6 +706,15 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.history.save(storage);
         storage.set_string(
+            "tray",
+            if self.background.enabled() {
+                "on"
+            } else {
+                "off"
+            }
+            .into(),
+        );
+        storage.set_string(
             "presence",
             if self.auto_check { "on" } else { "off" }.into(),
         );
@@ -595,8 +722,25 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.poll(ctx);
         let l = self.language;
+        self.background.poll(ctx, l);
+        self.poll(ctx);
+        if self.background.quitting {
+            self.session.disconnect();
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.background.enabled() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.session.disconnect();
+            self.preferences.clear();
+            self.settings = false;
+            self.editing = None;
+            self.background.hide(ctx);
+        }
+        if self.background.hidden {
+            self.monitor.update(Vec::new(), false);
+            return;
+        }
         if ctx.input(|i| i.key_pressed(Key::F12)) {
             self.session.disconnect();
         }
@@ -631,6 +775,9 @@ impl eframe::App for App {
                             } else {
                                 self.home(ui);
                             }
+                            if !self.background.error().is_empty() {
+                                ui.colored_label(RED, self.background.error());
+                            }
                             if !self.notice.is_empty() {
                                 ui.colored_label(BLUE, &self.notice);
                             }
@@ -650,22 +797,24 @@ impl eframe::App for App {
                 });
             });
         Window::new(l.text("settings"))
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .id(Id::new("preferences"))
             .open(&mut self.settings)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.checkbox(&mut self.auto_check, l.text("auto_check"));
-                ui.small(l.text("auto_hint"));
-                ui.separator();
-                ComboBox::from_label(l.text("language"))
-                    .selected_text(LANGUAGES[l.0].1)
-                    .show_ui(ui, |ui| {
-                        for (i, (_, name, _)) in LANGUAGES.iter().enumerate() {
-                            ui.selectable_value(&mut self.language.0, i, *name);
-                        }
-                    });
+                self.preferences.show(
+                    ui,
+                    &mut self.language,
+                    &mut self.auto_check,
+                    &mut self.background,
+                    &self.gate,
+                    self.persistent,
+                );
             });
+        if !self.settings {
+            self.preferences.clear();
+        }
         self.rename(ctx);
         self.sync_checks(false);
     }

@@ -24,9 +24,17 @@ Download the archive for each computer from [Releases](https://github.com/emacha
 
 Windows builds are unsigned. macOS builds have an ad hoc signature and are not notarized. Your OS may block them. You can also [build from source](#build-from-source). On macOS the host needs Screen Recording permission to share and Accessibility permission to enable control. Restart after granting permissions if prompted. The Linux binary targets Ubuntu 24.04 with X11 and PipeWire libraries. Wayland hosting is experimental.
 
+## Updates
+
+Install alpha 5 manually if you have an older version. Official builds starting with alpha 5 check for updates at startup and every six hours while idle. Go to **Settings → Updates** to change this preference or check now. Source builds default to manual checks and link to releases instead of replacing your build.
+
+When an update appears on the home screen, review **Release notes**, choose **Later** or select **Download update**. When verification finishes, choose **Install & restart** while disconnected. Closing the app before installing discards the staged package. In tray mode, open the window to see the notice. If the app folder is read-only, use the manual download link. Settings, device identity and history are stored separately from the application.
+
+Alpha builds can receive newer prereleases and stable versions. Stable builds ignore prereleases. The updater verifies a signed release manifest and the archive digest. See the [update trust model](SECURITY.md#software-updates).
+
 ## Start a session
 
-1. Use the official alpha 4 release on both computers. Open NodRelio and wait for **Online** and the 12-digit number.
+1. Use the same official release on both computers. Open NodRelio and wait for **Online** and the 12-digit number.
 2. On the computer sharing its screen, click **Copy address** and send the number through a trusted channel.
 3. On the other computer, paste it into **Connect to a computer** and click **Connect**.
 4. Compare the eight digits displayed on both computers over a trusted call. Decline if the codes differ or you did not expect a request.
@@ -47,7 +55,7 @@ Enable **Keep NodRelio in the system tray** to stay available after closing the 
 
 **Manual** is the default. To allow password sessions on a device you own, choose **Set up unattended access**, enter a unique passphrase of 15–128 characters twice, select the permissions and save. Screen viewing is included. Mouse and keyboard control and file transfers are optional. Password sessions display a visible connection indicator and Disconnect button.
 
-On a second device running alpha 4, connect to the host and choose **Request access** for manual approval or **Connect with password**. A valid password starts a session with the saved permissions. The password is never remembered by the viewer. Use **Switch to Manual and remove password** on the host to revoke future password access. The app must be running. Legacy peers can request manual approval only.
+On a second device running the same version, connect to the host and choose **Request access** for manual approval or **Connect with password**. A valid password starts a session with the saved permissions. The password is never remembered by the viewer. Use **Switch to Manual and remove password** on the host to revoke future password access. The app must be running. Legacy peers can request manual approval only.
 
 ### Permissions
 
@@ -60,11 +68,11 @@ After a successful outgoing session, the computer appears under **Recent session
 - The star keeps favorites at the front. The menu lets you rename a device locally, copy its full address or remove it. Hover over a card to see the address. The history holds 12 devices, including up to 11 favorites.
 - A green **Available** badge means NodRelio answered and can accept a request. Amber **Busy** means the app is connecting or handling another session. Red **Unreachable** means the check failed. A network problem or an older release can also cause this result. You can still try connecting.
 - Checks run on the home screen every 45 seconds. Use **Refresh** for an immediate check, or turn off **Check recent devices automatically** in Settings to stop outgoing checks. The app still answers incoming status queries.
-- Upgrade both computers to alpha 4 and use the same service. Cards remember full device identities so the short number does not need to be resolved again.
+- Upgrade both computers to alpha 4 or later and use the same service. Cards remember full device identities so the short number does not need to be resolved again.
 
 ## How it works
 
-Official alpha 4 builds use a dedicated directory and relay. The directory assigns a 12-digit number to each authenticated device key. **Copy full address** copies the original 78-digit public key in decimal. Either format works on the same service. Spaces are optional. The verification code is separate and changes for each connection.
+Official builds since alpha 4 use a dedicated directory and relay. The directory assigns a 12-digit number to each authenticated device key. **Copy full address** copies the original 78-digit public key in decimal. Either format works on the same service. Spaces are optional. The verification code is separate and changes for each connection.
 
 Keep the device identity file private. If it is unavailable or another instance holds it, the app shows a temporary address. If the directory is slow or unavailable, the full address remains available.
 

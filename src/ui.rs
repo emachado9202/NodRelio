@@ -117,6 +117,8 @@ impl App {
             .insert(TextStyle::Button, FontId::proportional(14.));
         cc.egui_ctx.set_style(style);
         let background = Background::new(cc, language);
+        let mut preferences = Settings::default();
+        preferences.updates.load(cc.storage);
         let gate = Gate::default();
         let policy = gate.clone();
         let (ui, mut incoming) = mpsc::channel(8);
@@ -150,7 +152,7 @@ impl App {
             settings: false,
             gate,
             background,
-            preferences: Settings::default(),
+            preferences,
             language,
             target: String::new(),
             connecting: false,
@@ -740,6 +742,7 @@ impl eframe::App for App {
             "presence",
             if self.auto_check { "on" } else { "off" }.into(),
         );
+        self.preferences.updates.save(storage);
         storage.set_string("language", LANGUAGES[self.language.0].0.into());
     }
 
@@ -747,6 +750,15 @@ impl eframe::App for App {
         let l = self.language;
         self.background.poll(ctx, l);
         self.poll(ctx);
+        if crate::update::RESTART.get().is_some() {
+            self.background.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        self.preferences.updates.poll(
+            ctx,
+            !self.connecting && self.session.stop.is_none() && self.session.input.is_none(),
+        );
         if self.background.quitting {
             self.session.disconnect();
             return;
@@ -795,6 +807,9 @@ impl eframe::App for App {
                             if self.session.stop.is_some() {
                                 self.verify(ui);
                             } else {
+                                if !self.settings {
+                                    self.preferences.updates.banner(ui, l);
+                                }
                                 self.home(ui);
                             }
                             if !self.background.error().is_empty() {

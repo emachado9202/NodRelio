@@ -36,3 +36,13 @@ Manual approval is the default. Only enable unattended access on a computer you 
 The host stores an OPAQUE setup and registration record, its device ID and grants in `access-v1.json` alongside the identity key. Protect this file and its backups. An attacker who obtains the local secret files may attempt offline guesses. On the host, switch back to Manual to remove the registration. If you lose the password, quit the app and remove that file locally. Corrupt settings or a temporary identity default to manual approval. No passwords or proofs are stored in recents.
 
 Closing the window ends the current session. With tray mode enabled the app keeps accepting new requests. Use Quit NodRelio to go offline. Turn off automatic startup before moving or uninstalling the app. The login entry does not grant administrative privileges or bypass the lock screen.
+
+## Software updates
+
+Official desktop builds check the public GitHub Pages feed over HTTPS. Requests can reveal your IP address, app version and timing to GitHub. The client sends no NodRelio address or password to the feed. You can disable automatic checks under Settings → Updates. The app waits for explicit confirmation before downloading and again before installation.
+
+The client verifies an Ed25519 signature over the exact payload string with the public key in `update-key.hex`. The payload identifies NodRelio, the version, and each platform archive by filename, length and SHA-256 digest. The app constructs package URLs under this repository's GitHub Releases and rejects invalid signatures, mismatched archives and non-newer versions. A stale feed can delay updates. A compromised signing key or trusted release workflow could authorize a malicious update.
+
+Only the release job receives the signing key through `NODRELIO_UPDATE_SIGNING_KEY`. Protect tag creation and workflow changes. Never share the private key or include it in binaries, source, artifacts or logs. Forks must use their own update URL, package source and Ed25519 key pair before enabling in-place updates. Losing the signing key without a transition release requires users to install a new trust anchor manually.
+
+The update signature authenticates the archive. Windows code signing and macOS Developer ID notarization remain separate. The updater does not request elevated permissions.

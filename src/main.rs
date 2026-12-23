@@ -15,12 +15,25 @@ mod recent;
 mod settings;
 mod tray;
 mod ui;
+mod update;
+mod update_ui;
 mod wire;
 
 use eframe::egui;
 
-#[tokio::main]
-async fn main() -> eframe::Result {
+fn main() -> eframe::Result {
+    let runtime = tokio::runtime::Runtime::new().expect("Cannot start network runtime");
+    let result = runtime.block_on(async { run() });
+    drop(runtime);
+    if let Some(path) = update::RESTART.get()
+        && let Err(error) = std::process::Command::new(path).spawn()
+    {
+        eprintln!("Update installed. Open NodRelio manually. {error}");
+    }
+    result
+}
+
+fn run() -> eframe::Result {
     eframe::run_native(
         "NodRelio",
         eframe::NativeOptions {

@@ -1,5 +1,5 @@
 import { build } from 'esbuild'
-import { readFile, writeFile, mkdir, copyFile, rm } from 'node:fs/promises'
+import { appendFile, readFile, writeFile, mkdir, copyFile, rm } from 'node:fs/promises'
 
 const repo = 'https://github.com/emachado9202/NodRelio'
 const url = 'https://emachado9202.github.io/NodRelio/'
@@ -11,7 +11,7 @@ const targets = [
 ]
 const packages = targets.map((t) => 'nodrelio-' + t[3])
 const releasePattern = /^v\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/
-let tag = 'v0.1.0-alpha.4'
+let tag = 'v0.1.0-alpha.5'
 if (process.env.RELEASES_FILE) {
   const releases = JSON.parse(await readFile(process.env.RELEASES_FILE, 'utf8'))
   const complete = releases.filter(
@@ -26,6 +26,7 @@ if (process.env.RELEASES_FILE) {
   tag = complete.sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0].tag_name
 }
 console.log('Building for', tag)
+if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'tag=' + tag + '\n')
 const release = repo + '/releases/tag/' + tag
 const base = repo + '/releases/download/' + tag + '/'
 const checksum = base + 'SHA256SUMS'
@@ -40,6 +41,10 @@ const questions = [
   [
     'Is NodRelio free?',
     'Yes. The app is open source under AGPL-3.0-only. You can connect without an account, subscription or built-in session timer.',
+  ],
+  [
+    'How do I update NodRelio?',
+    'Install alpha 5 or later on both computers. Open Settings → Updates to check for a newer release. Download the update and choose Install & restart when you are disconnected. Earlier releases require a manual download.',
   ],
   [
     'Can I reconnect to a recent computer?',

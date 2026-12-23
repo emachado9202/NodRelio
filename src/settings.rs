@@ -13,11 +13,13 @@ enum Tab {
     General,
     Access,
     Permissions,
+    Updates,
 }
 
 #[derive(Default)]
 pub struct Settings {
     tab: Tab,
+    pub updates: crate::update_ui::Updates,
     permissions: Permissions,
     form: Option<Form>,
     feedback: String,
@@ -52,6 +54,7 @@ impl Settings {
                 (Tab::General, "general"),
                 (Tab::Access, "access"),
                 (Tab::Permissions, "permissions"),
+                (Tab::Updates, "updates"),
             ] {
                 if ui
                     .selectable_value(&mut self.tab, tab, l.text(key))
@@ -80,6 +83,7 @@ impl Settings {
                             }
                         });
                 }
+                Tab::Updates => self.updates.settings(ui, l),
                 Tab::Permissions => self.permissions.show(ui, l),
                 Tab::Access => self.access(ui, l, gate, persistent),
             });

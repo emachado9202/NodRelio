@@ -15,6 +15,8 @@ work="$PWD/target/apple-$NODRELIO_BUILD_NUMBER-$arch"
 archive="$work/NodRelio.xcarchive"
 case "$1" in
   submit)
+    git fetch origin refs/heads/main:refs/remotes/origin/main
+    bash scripts/check-release-source.sh
     : "${NODRELIO_SERVER:?Set the HTTPS origin in the local environment}"
     test ! -d "$archive" || { echo "Archive already exists. Check its submission before retrying."; exit 1; }
     NODRELIO_OFFICIAL=1 cargo build --locked --release --target "$target"

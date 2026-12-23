@@ -44,6 +44,10 @@ Every pull request must pass **CI checks**. The `changes` job lists the selected
 
 Version tags and manual **Build and test** runs always select the full suite. Only an eligible version tag push can publish a release. When adding a new component or shared input, update [the selection rules](scripts/ci_scope.py) and run `python3 -B scripts/test_ci_scope.py`.
 
+## Dependency updates
+
+Dependabot checks the desktop app, server, website and GitHub Actions separately each Monday. Each component gets at most one open version update pull request grouping all dependencies, including major upgrades. Security fixes are grouped separately per component so they can arrive while a version update is under review.
+
 ## Localization
 
 The default catalog is [locales/en.json](locales/en.json). Create a UTF-8 JSON file using the same keys and register its language tag, native name and embedded file in LANGUAGES in [src/i18n.rs](src/i18n.rs). Settings lists registered languages and stores the chosen tag. Unknown languages and missing entries fall back to English.

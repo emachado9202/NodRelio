@@ -14,7 +14,6 @@ use iroh_relay::{
         RelayUrls, Server, ServerConfig,
     },
 };
-use rand::{Rng, rngs::OsRng};
 use rusqlite::{Connection, OptionalExtension};
 use std::{
     env,
@@ -101,9 +100,7 @@ impl Directory {
             "Directory full"
         );
         for _ in 0..8 {
-            let number = OsRng
-                .gen_range(100_000_000_000u64..1_000_000_000_000)
-                .to_string();
+            let number = rand::random_range(100_000_000_000u64..1_000_000_000_000).to_string();
             if self.db.execute(
                 "INSERT INTO devices(id,number) VALUES(?1,?2) ON CONFLICT(number) DO NOTHING",
                 [id, &number],
@@ -214,6 +211,7 @@ mod tests {
         d.register(&a)?;
         let n = d.lookup(&a)?.unwrap();
         assert_eq!(n.len(), 12);
+        assert!((100_000_000_000..1_000_000_000_000).contains(&n.parse::<u64>()?));
         assert_eq!(d.lookup(&n)?, Some(a.clone()));
         d.register(&b)?;
         assert_ne!(d.lookup(&b)?, Some(n.clone()));

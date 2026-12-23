@@ -4,6 +4,7 @@ use crate::{
     i18n::{LANGUAGES, Language},
     net::Access,
     permissions::Permissions,
+    ui::field,
 };
 use eframe::egui::{self, Color32, TextEdit, Ui};
 
@@ -147,14 +148,16 @@ impl Settings {
         ui.label(l.text("unattended_hint"));
         if let Some(form) = &mut self.form {
             ui.small(l.text("password_rules"));
-            ui.add(
+            field(
+                ui,
                 TextEdit::singleline(&mut *form.password)
                     .password(true)
                     .char_limit(128)
                     .hint_text(l.text("new_password"))
                     .desired_width(f32::INFINITY),
             );
-            ui.add(
+            field(
+                ui,
                 TextEdit::singleline(&mut *form.confirmation)
                     .password(true)
                     .char_limit(128)

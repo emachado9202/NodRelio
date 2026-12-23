@@ -27,6 +27,7 @@ const BLUE: Color32 = Color32::from_rgb(38, 74, 207);
 const GREEN: Color32 = Color32::from_rgb(0, 118, 94);
 const RED: Color32 = Color32::from_rgb(183, 39, 57);
 const BG: Color32 = Color32::from_rgb(242, 245, 250);
+const FIELD_BORDER: Color32 = Color32::from_rgb(118, 131, 153);
 
 #[derive(Default)]
 struct Session {
@@ -81,6 +82,25 @@ fn action(ui: &mut Ui, caption: &str, color: Color32) -> Response {
             .corner_radius(8)
             .min_size(vec2(110., 36.)),
     )
+}
+
+/// The light theme draws white fields without a border, which disappear on white cards.
+pub fn field(ui: &mut Ui, edit: TextEdit<'_>) -> Response {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.text_edit_bg_color = Some(BG);
+        visuals.selection.stroke = Stroke::new(2_f32, BLUE);
+        for (state, color) in [
+            (&mut visuals.widgets.inactive, FIELD_BORDER),
+            (&mut visuals.widgets.hovered, BLUE),
+        ] {
+            state.bg_stroke = Stroke::new(1_f32, color);
+            state.corner_radius = 8.into();
+        }
+        visuals.widgets.active.corner_radius = 8.into();
+        ui.add(edit.margin(10))
+    })
+    .inner
 }
 
 fn card(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
@@ -376,15 +396,14 @@ impl App {
             title(ui, l.text("connect_title"), l.text("connect_hint"));
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 145.).max(120.);
-                let field = ui.add(
+                let input = field(
+                    ui,
                     TextEdit::singleline(&mut self.target)
-                        .background_color(BG)
                         .char_limit(140)
                         .desired_width(width)
-                        .margin(10)
                         .hint_text(l.text("placeholder")),
                 );
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let ready = !self.connecting && self.id.is_some();
                 let button = ui
                     .add_enabled_ui(ready, |ui| {
@@ -522,7 +541,8 @@ impl App {
         Modal::new(Id::unique("name")).show(ctx, |ui| {
             ui.heading(l.text("rename"));
             ui.label(l.text("name_hint"));
-            let input = ui.add(
+            let input = field(
+                ui,
                 TextEdit::singleline(name)
                     .char_limit(40)
                     .hint_text(l.text("remote_device")),
@@ -556,13 +576,15 @@ impl App {
                 title(ui, l.text("choose_method"), l.text("choose_hint"));
                 let mut manual = ui.button(l.text("request_access")).clicked();
                 ui.separator();
-                ui.label(l.text("password"));
-                let input = ui.add(
+                let label = ui.label(l.text("password"));
+                let input = field(
+                    ui,
                     TextEdit::singleline(&mut *s.password)
                         .password(true)
                         .char_limit(128)
                         .desired_width(340.),
-                );
+                )
+                .labelled_by(label.id);
                 let mut direct = false;
                 ui.horizontal(|ui| {
                     direct = !s.password.is_empty()

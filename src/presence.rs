@@ -78,7 +78,7 @@ impl Monitor {
 }
 
 impl Worker {
-    pub async fn run(mut self, ep: &Endpoint) {
+    pub async fn run(mut self, ep: &Endpoint, network: &crate::directory::Network) {
         loop {
             let ids = self.targets.borrow_and_update().clone();
             self.results.send_replace(Results::new());
@@ -92,8 +92,9 @@ impl Worker {
                             && let Some(id) = pending.next()
                         {
                             let ep = ep.clone();
+                            let route = network.route(id);
                             jobs.spawn(async move {
-                                let status = match timeout(TIMEOUT, request(&ep, id.into())).await {
+                                let status = match timeout(TIMEOUT, request(&ep, route)).await {
                                     Ok(Ok(s)) => s,
                                     _ => Status::Unreachable,
                                 };
@@ -132,7 +133,8 @@ async fn missing_peer_and_pausing_checks() -> Result<()> {
     let peer = iroh::SecretKey::generate().public();
     let (mut monitor, worker) = channel();
     monitor.update(vec![peer], false);
-    let task = tokio::spawn(async move { worker.run(&ep).await });
+    let task =
+        tokio::spawn(async move { worker.run(&ep, &crate::directory::Network::default()).await });
     timeout(
         Duration::from_secs(9),
         monitor

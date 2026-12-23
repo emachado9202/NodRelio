@@ -3356,7 +3356,7 @@ dependencies = [
 
 [[package]]
 name = "nodrelio"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -3365,10 +3365,12 @@ dependencies = [
  "enigo",
  "image",
  "iroh",
+ "iroh-relay",
  "ksni",
  "num-bigint",
  "opaque-ke",
  "rand 0.8.8",
+ "reqwest",
  "rfd",
  "serde",
  "serde_json",

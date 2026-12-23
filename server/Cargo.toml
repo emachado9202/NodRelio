@@ -1,0 +1,19 @@
+[package]
+name = "nodrelio-server"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"] }
+iroh-base = "1.7"
+rand = "0.8"
+rusqlite = { version = "0.37", features = ["bundled"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
+
+[profile.release]
+strip = true
+opt-level = 2

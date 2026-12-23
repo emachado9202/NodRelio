@@ -3,6 +3,7 @@ use crate::{
     address,
     background::Background,
     desktop::{Input, Special},
+    directory::Target,
     i18n::{LANGUAGES, Language},
     net::{self, Access, Event},
     presence,
@@ -43,6 +44,7 @@ struct Session {
 
 pub struct App {
     id: Option<EndpointId>,
+    number: Option<String>,
     persistent: bool,
     history: History,
     monitor: presence::Monitor,
@@ -58,7 +60,7 @@ pub struct App {
     connecting: bool,
     notice: String,
     events: mpsc::Receiver<Event>,
-    dial: mpsc::Sender<EndpointId>,
+    dial: mpsc::Sender<Target>,
     session: Session,
 }
 
@@ -138,6 +140,7 @@ impl App {
         });
         Self {
             id: None,
+            number: None,
             persistent: false,
             history: History::load(cc.storage),
             monitor,
@@ -169,7 +172,8 @@ impl App {
                     self.id = Some(id);
                     self.persistent = persistent;
                 }
-                Event::Online => self.online = true,
+                Event::Online(online) => self.online = online,
+                Event::Number(number) => self.number = Some(number),
                 Event::Choose { code, choose, stop } => {
                     self.notice.clear();
                     self.preferences.clear();
@@ -297,19 +301,35 @@ impl App {
         let l = self.language;
         card(ui, |ui| {
             title(ui, l.text("share"), l.text("share_hint"));
-            let addr = self.id.map(address::format).unwrap_or_else(|| "…".into());
+            let addr = self
+                .number
+                .clone()
+                .or_else(|| self.id.map(address::format))
+                .unwrap_or_else(|| "…".into());
             Frame::new()
                 .fill(BG)
                 .inner_margin(12)
                 .corner_radius(8)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(&addr).monospace().size(17.).color(INK));
+                    ui.label(
+                        RichText::new(&addr)
+                            .monospace()
+                            .size(if self.number.is_some() { 30. } else { 17. })
+                            .color(INK),
+                    );
                 });
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(self.id.is_some(), |ui| {
                     if action(ui, l.text("copy"), BLUE).clicked() {
                         ui.ctx().copy_text(addr);
+                        self.notice = l.text("copied").into();
+                    }
+                    if self.number.is_some()
+                        && ui.button(l.text("copy_full")).clicked()
+                        && let Some(id) = self.id
+                    {
+                        ui.ctx().copy_text(address::format(id));
                         self.notice = l.text("copied").into();
                     }
                 });
@@ -353,22 +373,24 @@ impl App {
                     })
                     .inner;
                 if ready && (button.clicked() || enter) {
-                    match address::parse(&self.target) {
+                    match Target::parse(&self.target) {
                         Ok(id) => self.connect(id),
-                        Err(e) => self.notice = e.to_string(),
+                        Err(_) => self.notice = l.text("invalid_address").into(),
                     }
                 }
             });
         });
     }
 
-    fn connect(&mut self, id: EndpointId) {
-        if Some(id) == self.id {
+    fn connect(&mut self, target: Target) {
+        if matches!(target,Target::Key(id) if Some(id)==self.id) {
             self.notice = self.language.text("self").into();
             return;
         }
-        if self.id.is_some() && !self.connecting && self.dial.try_send(id).is_ok() {
-            self.target = address::format(id);
+        if self.id.is_some() && !self.connecting && self.dial.try_send(target).is_ok() {
+            if let Target::Key(id) = target {
+                self.target = address::format(id);
+            }
             self.connecting = true;
             self.notice.clear();
         }
@@ -417,7 +439,7 @@ impl App {
         }
         if let Some((id, action)) = choice {
             match action {
-                Action::Connect => self.connect(id),
+                Action::Connect => self.connect(Target::Key(id)),
                 Action::Toggle => {
                     if !self.history.toggle(id) {
                         self.notice = l.text("pin_limit").into()

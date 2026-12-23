@@ -4,6 +4,7 @@ mod address;
 mod background;
 mod cards;
 mod desktop;
+mod directory;
 mod files;
 mod i18n;
 mod identity;

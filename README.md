@@ -26,7 +26,7 @@ Windows builds are unsigned. macOS builds have an ad hoc signature and are not n
 
 ## Start a session
 
-1. Open NodRelio on both computers and wait for **Online**.
+1. Use the official alpha 4 release on both computers. Open NodRelio and wait for **Online** and the 12-digit number.
 2. On the computer sharing its screen, click **Copy address** and send the number through a trusted channel.
 3. On the other computer, paste it into **Connect to a computer** and click **Connect**.
 4. Compare the eight digits displayed on both computers over a trusted call. Decline if the codes differ or you did not expect a request.
@@ -35,7 +35,7 @@ Windows builds are unsigned. macOS builds have an ad hoc signature and are not n
 
 With file transfers enabled, either person can use **Send file** or **Request file**. The sender chooses a file and the recipient chooses a folder. Requests never enumerate remote folders. Transfers are limited to 4 GiB per file. Existing files are preserved. Choose a simple name with letters, digits, spaces, dots, underscores, hyphens or parentheses.
 
-## Settings in alpha 3
+## Settings
 
 ### General
 
@@ -47,7 +47,7 @@ Enable **Keep NodRelio in the system tray** to stay available after closing the 
 
 **Manual** is the default. To allow password sessions on a device you own, choose **Set up unattended access**, enter a unique passphrase of 15–128 characters twice, select the permissions and save. Screen viewing is included. Mouse and keyboard control and file transfers are optional. Password sessions display a visible connection indicator and Disconnect button.
 
-On a second device running alpha 3, connect to the host and choose **Request access** for manual approval or **Connect with password**. A valid password starts a session with the saved permissions. The password is never remembered by the viewer. Use **Switch to Manual and remove password** on the host to revoke future password access. The app must be running. Legacy peers can request manual approval only.
+On a second device running alpha 4, connect to the host and choose **Request access** for manual approval or **Connect with password**. A valid password starts a session with the saved permissions. The password is never remembered by the viewer. Use **Switch to Manual and remove password** on the host to revoke future password access. The app must be running. Legacy peers can request manual approval only.
 
 ### Permissions
 
@@ -60,13 +60,15 @@ After a successful outgoing session, the computer appears under **Recent session
 - The star keeps favorites at the front. The menu lets you rename a device locally, copy its full address or remove it. Hover over a card to see the address. The history holds 12 devices, including up to 11 favorites.
 - A green **Available** badge means NodRelio answered and can accept a request. Amber **Busy** means the app is connecting or handling another session. Red **Unreachable** means the check failed. A network problem or an older release can also cause this result. You can still try connecting.
 - Checks run on the home screen every 45 seconds. Use **Refresh** for an immediate check, or turn off **Check recent devices automatically** in Settings to stop outgoing checks. The app still answers incoming status queries.
-- Use alpha 2 or later on both computers. After upgrading from alpha 1, copy the new address once. Earlier sessions were never stored and cannot be imported.
+- Upgrade both computers to alpha 4 and use the same service. Cards remember full device identities so the short number does not need to be resolved again.
 
 ## How it works
 
-The 78-digit address encodes a public key in decimal. Spaces are optional. NodRelio stores its identity in the local user profile so the address survives restarts. If the key is unavailable or another instance holds it, the app shows a temporary address. The separate verification code is bound to the current connection.
+Official alpha 4 builds use a dedicated directory and relay. The directory assigns a 12-digit number to each authenticated device key. **Copy full address** copies the original 78-digit public key in decimal. Either format works on the same service. Spaces are optional. The verification code is separate and changes for each connection.
 
-[Obtain a source copy](https://github.com/emachado9202/NodRelio) and see [the protocol](docs/protocol.md) for details. NodRelio uses iroh's public discovery and relay services and tries to establish a direct QUIC path. Availability and performance depend on those services and your network. No separate NodRelio server is required.
+Keep the device identity file private. If it is unavailable or another instance holds it, the app shows a temporary address. If the directory is slow or unavailable, the full address remains available.
+
+NodRelio uses iroh to establish encrypted QUIC sessions. It can route through a relay and upgrade to a direct connection when possible. Availability and performance depend on the relay, the network and the devices. See the [protocol](docs/protocol.md) and [server setup](server/README.md).
 
 This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, audio and resumable transfers are outside this alpha.
 
@@ -86,6 +88,10 @@ git clone https://github.com/emachado9202/NodRelio.git
 cd NodRelio
 cargo run --release --locked
 ```
+
+### Network configuration
+
+For development without configuration, the app uses the public iroh test network with full addresses only. To use your own server, set `NODRELIO_SERVER` to its HTTPS origin on both devices at launch or build time. The runtime value takes precedence. Builds using different networks may not reach each other. Official release builds receive the origin from a GitHub Actions secret during packaging. The destination is visible to users of those binaries. Never embed credentials in this value.
 
 ## Contributing and license
 

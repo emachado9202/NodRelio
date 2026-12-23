@@ -1,20 +1,21 @@
 use crate::{
     access::{self, Gate, Secret},
     desktop::{self, Input},
+    directory::{Network, Target},
     files, presence, wire,
 };
 use anyhow::{Context, Result, ensure};
 use eframe::egui::ColorImage;
-use iroh::{
-    Endpoint, EndpointId,
-    endpoint::{Connection, presets},
-};
+use iroh::{Endpoint, EndpointId, Watcher, endpoint::Connection};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
 };
+
+#[cfg(test)]
+use iroh::endpoint::presets;
 
 const AUTH_ALPN: &[u8] = b"nodrelio/2";
 pub const ALPN: &[u8] = b"nodrelio/1";
@@ -28,7 +29,8 @@ pub struct Access {
 
 pub enum Event {
     Ready(EndpointId, bool),
-    Online,
+    Online(bool),
+    Number(String),
     Choose {
         code: String,
         choose: oneshot::Sender<Option<Secret>>,
@@ -61,12 +63,13 @@ pub enum Event {
 
 pub async fn run(
     ui: Ui,
-    dials: mpsc::Receiver<EndpointId>,
+    dials: mpsc::Receiver<Target>,
     worker: presence::Worker,
     gate: Gate,
 ) -> Result<()> {
     let identity = crate::identity::Identity::local();
-    let mut builder = Endpoint::builder(presets::N0).alpns(vec![
+    let network = Network::configured().context("Invalid NodRelio server configuration")?;
+    let mut builder = network.builder().alpns(vec![
         ALPN.to_vec(),
         AUTH_ALPN.to_vec(),
         presence::ALPN.to_vec(),
@@ -82,31 +85,47 @@ pub async fn run(
     }
     let ep = builder.bind().await?;
     ui.send(Event::Ready(ep.id(), identity.is_some())).await?;
-    let online = ep.online();
-    tokio::pin!(online);
-    let network = async {
-        tokio::select! {
-            result = serve(&ep, &ui, dials,&gate) => result,
-            _ = worker.run(&ep) => Ok(()),
-        }
-    };
-    tokio::pin!(network);
     let result = tokio::select! {
-        result = &mut network => result,
-        _ = &mut online => {
-            let _ = ui.send(Event::Online).await;
-            network.await
-        }
+        result = serve(&ep, &ui, dials,&gate,&network) => result,
+        _ = worker.run(&ep,&network) => Ok(()),
+        result = watch_network(&ep,&ui,&network) => result,
     };
     ep.close().await;
     result
 }
 
+async fn watch_network(ep: &Endpoint, ui: &Ui, network: &Network) -> Result<()> {
+    let mut watcher = ep.home_relay_status();
+    let mut status = watcher.get();
+    let mut needs_number = network.has_directory();
+    loop {
+        let online = status.iter().any(|s| s.is_connected());
+        ui.send(Event::Online(online)).await?;
+        if needs_number && online {
+            match network.number(ep.id()).await {
+                Ok(number) => {
+                    ui.send(Event::Number(number)).await?;
+                    needs_number = false;
+                }
+                Err(_) => {
+                    tokio::select! {
+                        next=watcher.updated()=> status=next?,
+                        _=tokio::time::sleep(Duration::from_secs(15))=> {}
+                    }
+                    continue;
+                }
+            }
+        }
+        status = watcher.updated().await?;
+    }
+}
+
 async fn serve(
     ep: &Endpoint,
     ui: &Ui,
-    mut dials: mpsc::Receiver<EndpointId>,
+    mut dials: mpsc::Receiver<Target>,
     gate: &Gate,
+    network: &Network,
 ) -> Result<()> {
     // Handshakes and presence replies must stay responsive during the single desktop session.
     const MAX_PENDING: usize = 16;
@@ -116,13 +135,22 @@ async fn serve(
     loop {
         tokio::select! {
             _ = ui.closed() => return Ok(()),
-            Some(peer) = dials.recv(), if active.is_empty() => {
+            Some(target) = dials.recv(), if active.is_empty() => {
                 let ep = ep.clone();
                 let ui = ui.clone();
                 let policy=gate.clone();
+                let routes=network.clone();
                 active.spawn(async move {
+                    if matches!(target,Target::Number(_)) && !routes.has_directory() {
+                        return "This build needs a full address or a configured directory.".into()
+                    }
+                    let Ok(peer)=routes.resolve(target).await else {
+                        return "Could not find this number. Check the address and try again.".into()
+                    };
+                    if peer==ep.id() {return "Use the address of a different computer.".into()}
+                    let peer=routes.route(peer);
                     let attempt = timeout(Duration::from_secs(25), async {
-                        match ep.connect(peer, AUTH_ALPN).await {
+                        match ep.connect(peer.clone(), AUTH_ALPN).await {
                             Ok(c) => Ok(c),
                             Err(_) => ep.connect(peer, ALPN).await,
                         }
@@ -371,7 +399,8 @@ mod tests {
         let (tx, mut events) = mpsc::channel(8);
         let (_dial, rx) = mpsc::channel(1);
         let policy = gate.clone();
-        let server = tokio::spawn(async move { serve(&host, &tx, rx, &policy).await });
+        let server =
+            tokio::spawn(async move { serve(&host, &tx, rx, &policy, &Network::default()).await });
         let connect = || viewer.connect(addr.clone(), AUTH_ALPN);
         let mut client = start(timeout(Duration::from_secs(8), connect()).await??, false);
         let Event::Choose {
@@ -487,7 +516,9 @@ mod tests {
         let addr = host.addr();
         let (tx, mut events) = mpsc::channel(8);
         let (_dial, rx) = mpsc::channel(1);
-        let server = tokio::spawn(async move { serve(&host, &tx, rx, &Gate::default()).await });
+        let server = tokio::spawn(async move {
+            serve(&host, &tx, rx, &Gate::default(), &Network::default()).await
+        });
         assert_eq!(
             presence::check(&viewer, addr.clone()).await?,
             Status::Available
@@ -566,8 +597,53 @@ mod tests {
     #[tokio::test]
     async fn consent_video_and_two_way_files() -> Result<()> {
         let (_h, _v, a, b) = timeout(Duration::from_secs(12), peers()).await??;
-        let mut host = start(a, true);
-        let mut viewer = start(b, false);
+        check_session(start(a, true), start(b, false)).await
+    }
+
+    #[tokio::test]
+    #[ignore = "uses a configured relay with temporary keys, test frames and files"]
+    async fn hosted_session() -> Result<()> {
+        timeout(Duration::from_secs(60), async {
+            let network = Network::configured()?;
+            ensure!(network.has_directory(), "Set NODRELIO_SERVER");
+            let bind = || {
+                network
+                    .builder()
+                    .clear_ip_transports()
+                    .alpns(vec![AUTH_ALPN.to_vec()])
+            };
+            let host = bind().bind().await?;
+            let viewer = bind().bind().await?;
+            let (tx, mut status) = mpsc::channel(8);
+            let (h, v) = (host.clone(), viewer.clone());
+            let n = network.clone();
+            let monitor = tokio::spawn(async move { watch_network(&h, &tx, &n).await });
+            let number = loop {
+                if let Some(Event::Number(number)) = status.recv().await {
+                    break number;
+                }
+                ensure!(!status.is_closed(), "Network monitor exited");
+            };
+            monitor.abort();
+            viewer.online().await;
+            let (htx, hrx) = mpsc::channel(8);
+            let (vtx, vrx) = mpsc::channel(8);
+            let (_keep, hd) = mpsc::channel(1);
+            let (dial, vd) = mpsc::channel(1);
+            let n = network.clone();
+            let a = tokio::spawn(async move { serve(&host, &htx, hd, &Gate::default(), &n).await });
+            let b =
+                tokio::spawn(async move { serve(&v, &vtx, vd, &Gate::default(), &network).await });
+            dial.send(Target::parse(&number)?).await?;
+            let result = check_session(hrx, vrx).await;
+            a.abort();
+            b.abort();
+            result
+        })
+        .await?
+    }
+
+    async fn check_session(mut host: Events, mut viewer: Events) -> Result<()> {
         let Event::Verify {
             code,
             approve: Some(approve),
@@ -731,11 +807,13 @@ async fn presence_by_number() -> Result<()> {
         let remote = crate::address::parse(&crate::address::format(host.id()))?;
         let (ui, mut events) = mpsc::channel(4);
         let (_dial, dials) = mpsc::channel(1);
-        let server = tokio::spawn(async move { serve(&host, &ui, dials, &Gate::default()).await });
+        let server = tokio::spawn(async move {
+            serve(&host, &ui, dials, &Gate::default(), &Network::default()).await
+        });
         let (mut monitor, worker) = presence::channel();
         tokio::time::sleep(Duration::from_secs(3)).await;
         monitor.update(vec![remote], false);
-        let network = tokio::spawn(async move { worker.run(&client).await });
+        let network = tokio::spawn(async move { worker.run(&client, &Network::default()).await });
         let result = monitor
             .results
             .wait_for(|r| r.contains_key(&remote))

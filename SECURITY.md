@@ -12,7 +12,7 @@ Use [GitHub private vulnerability reporting](https://github.com/emachado9202/Nod
 - Every accepted session shows the main screen, including notifications. Close private apps before sharing.
 - Remote input grants substantial authority. The operator can use your account, applications and file dialogs. Disabling the transfer protocol cannot prevent access to files through other applications. Prefer view only and stay present.
 - File transfers require a local file or directory choice. Treat received content as untrusted. Avoid system folders and never run unexpected downloads.
-- Public discovery and relay operators may observe network metadata, endpoint identifiers and timing. Peers can learn one another's network addresses. QUIC protects session traffic in transit.
+- Directory, proxy and relay operators may observe network metadata, endpoint identifiers and timing. The directory stores the device public key and short number until the operator removes the record. An address lookup can be redirected by a compromised directory. Confirm the full address independently for sensitive pairings. Peers can learn one another's network addresses. QUIC protects session traffic in transit.
 - Use Disconnect or F12 with the window focused. Choose Quit NodRelio from the tray, or close the app with tray mode disabled, to stop listening. Actions already taken by the other person cannot be undone by disconnecting.
 
 ## Device identity and recent sessions

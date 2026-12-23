@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>NodRelio | Open-source remote desktop for Windows, Mac and Linux</title>
-<meta name="description" content="Download NodRelio, a free, open-source remote desktop app for Windows, macOS and Linux. Share a screen, control a computer and transfer files without a session timer.">
+<meta name="description" content="Download NodRelio, a free, open-source remote desktop app for Windows, macOS and Linux. {{^calls}}Share a screen, control a computer and transfer files without a session timer.{{/calls}}{{#calls}}Share a screen, control a computer, talk and transfer files without a session timer.{{/calls}}">
 <link rel="canonical" href="{{url}}">
 <meta name="robots" content="index,follow,max-image-preview:large">
 <meta name="theme-color" content="#f6f8ff">
@@ -12,14 +12,14 @@
 <meta property="og:site_name" content="NodRelio">
 <meta property="og:url" content="{{url}}">
 <meta property="og:title" content="NodRelio • Open-source remote desktop">
-<meta property="og:description" content="Reach your desktop or help someone with theirs. Screen sharing, remote control and file transfers in one Rust app.">
+<meta property="og:description" content="Reach your desktop or help someone with theirs. {{^calls}}Screen sharing, remote control and file transfers in one Rust app.{{/calls}}{{#calls}}Screen sharing, remote control, voice calls and file transfers in one Rust app.{{/calls}}">
 <meta property="og:image" content="{{url}}social.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Illustration of two computers connected by NodRelio">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="NodRelio • Open-source remote desktop">
-<meta name="twitter:description" content="Remote access and file transfers for Windows, macOS and Linux.">
+<meta name="twitter:description" content="{{^calls}}Remote access and file transfers for Windows, macOS and Linux.{{/calls}}{{#calls}}Remote access, voice calls and file transfers for Windows, macOS and Linux.{{/calls}}">
 <meta name="twitter:image" content="{{url}}social.png">
 <link rel="icon" type="image/svg+xml" href="mark.svg">
 <link rel="preload" href="display.woff2" as="font" type="font/woff2" crossorigin>
@@ -35,6 +35,7 @@
 <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
 <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
 <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5v6c0 5 4 9 8.5 11 4.5-2 8.5-6 8.5-11V5ZM8.5 12l2.4 2.4 4.8-5"/></symbol>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8"/></symbol>
 <symbol id="transfer" viewBox="0 0 24 24"><path d="M3 7h17l-4-4m4 14H3l4 4M20 7l-4 4m-9 2-4 4"/></symbol>
 </defs></svg>
 <a href="#main" class="skip">Skip to content</a>
@@ -49,7 +50,7 @@
 <div class="pitch">
 <a class="version" href="{{release}}"><i></i> {{tag}} <span>Release notes</span><svg class="out"><use href="#out"/></svg></a>
 <h1>Your desktop,<br><em>within reach.</em></h1>
-<p>Control a remote computer, share a screen or send files. One open-source app for Windows, macOS and Linux, with no account or session timer.</p>
+<p>{{^calls}}Control a remote computer, share a screen or send files.{{/calls}}{{#calls}}Control a remote computer, share a screen, talk or send files.{{/calls}} One open-source app for Windows, macOS and Linux, with no account or session timer.</p>
 <div class="buttons"><a id="primary" class="button" href="#downloads"><svg><use href="#down"/></svg><span>Download NodRelio</span></a><a id="others" href="#downloads">All downloads <span aria-hidden="true">↓</span></a></div>
 <small id="advice">Free to use · Alpha software · AGPL-3.0</small>
 </div>
@@ -58,7 +59,8 @@
 </div></section>
 <div class="wrap features">
 <article><svg><use href="#monitor"/></svg><div><h2>Remote control</h2><p>Click, scroll and type on the other computer.</p></div></article>
-<article><svg><use href="#transfer"/></svg><div><h2>Two-way file transfer</h2><p>Send or request files up to 4&nbsp;GiB each.</p></div></article>
+{{#calls}}<article><svg><use href="#mic"/></svg><div><h2>Voice calls</h2><p>Talk to the other person during a session.</p></div></article>
+{{/calls}}<article><svg><use href="#transfer"/></svg><div><h2>Two-way file transfer</h2><p>Send or request files up to 4&nbsp;GiB each.</p></div></article>
 <article><svg><use href="#shield"/></svg><div><h2>Encrypted sessions</h2><p>Compare a one-time code before sharing your screen.</p></div></article>
 </div>
 <section class="wrap guide" id="how">
@@ -66,7 +68,7 @@
 <div><div class="eyebrow">How it works</div><h2>From an address to a shared screen.</h2>
 <ol><li><h3>Use the same release on both computers</h3><p>On the computer you want to reach, wait for Online and share the 12-digit number privately.</p></li>
 <li><h3>Connect and compare</h3><p>Paste the address, select Connect and compare the eight-digit code over a trusted call.</p></li>
-<li><h3>Choose what to share</h3><p>The host approves viewing, input and file transfers. Either person can disconnect at any time.</p></li></ol>
+<li><h3>Choose what to share</h3><p>The host approves viewing, input and file transfers. {{#calls}}Either person can start a voice call. {{/calls}}Either person can disconnect at any time.</p></li></ol>
 </div></section>
 <section id="security"><div class="wrap trust">
 <div><div class="eyebrow">Security</div><h2>You decide who<br>gets access.</h2><a href="{{repo}}/blob/{{tag}}/SECURITY.md">Read the security guide <svg class="out"><use href="#out"/></svg></a></div>

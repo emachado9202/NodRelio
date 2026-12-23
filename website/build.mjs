@@ -26,6 +26,8 @@ if (process.env.RELEASES_FILE) {
   tag = complete.sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0].tag_name
 }
 console.log('Building for', tag)
+// Describe voice calls only when the linked downloads include them.
+const calls = !/^v0\.1\.0-alpha\.[1-6]$/.test(tag)
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'tag=' + tag + '\n')
 const release = repo + '/releases/tag/' + tag
 const base = repo + '/releases/download/' + tag + '/'
@@ -67,6 +69,11 @@ const questions = [
     'File transfers require the sender to choose a file and the recipient to choose a destination. Remote keyboard and mouse access is more powerful. A person with that permission can open files through your desktop.',
   ],
 ]
+if (calls)
+  questions.splice(-1, 0, [
+    'Can we talk during a session?',
+    'Yes. Either person can press Call, and the other computer rings and asks to accept. Your microphone turns on only after you accept, or after the other person answers your call. You can mute, hang up and choose a microphone and speaker. Both computers need a release with voice calls.',
+  ])
 const faq = questions
   .map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`)
   .join('\n')
@@ -85,7 +92,7 @@ const schema = JSON.stringify({
       image: url + 'social.png',
       license: repo + '/blob/main/LICENSE',
       releaseNotes: release,
-      description: 'Open-source remote desktop, screen sharing and file transfers in Rust.',
+      description: `Open-source remote desktop, screen sharing${calls ? ', voice calls' : ''} and file transfers in Rust.`,
       downloadUrl: packages.map((name) => base + name),
       offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     },
@@ -100,10 +107,14 @@ const schema = JSON.stringify({
   ],
 })
 const fields = { repo, url, tag, release, checksum, assets, faq, schema }
-const html = (await readFile('index.html', 'utf8')).replace(/{{(\w+)}}/g, (_, key) => {
-  if (!Object.hasOwn(fields, key)) throw Error('Missing field ' + key)
-  return fields[key]
-})
+const html = (await readFile('index.html', 'utf8'))
+  .replace(/{{([#^])calls}}(.*?){{\/calls}}/gs, (_, kind, text) =>
+    calls === (kind === '#') ? text : '',
+  )
+  .replace(/{{(\w+)}}/g, (_, key) => {
+    if (!Object.hasOwn(fields, key)) throw Error('Missing field ' + key)
+    return fields[key]
+  })
 await rm('dist', { recursive: true, force: true })
 await mkdir('dist')
 await writeFile('dist/index.html', html)

@@ -17,7 +17,7 @@ iroh-relay = { version = "1.7", default-features = false, features = ["tls-ring"
 num-bigint = "0.4"
 opaque-ke = { version = "4.0.1", features = ["argon2", "std"] }
 rand = { version = "0.8", default-features = false, features = ["getrandom"] }
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
 semver = "1"
 ring = "0.17"

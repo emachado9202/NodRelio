@@ -42,7 +42,7 @@ Every pull request must pass **CI checks**. The `changes` job lists the selected
 | Documentation only | Selection tests and package document checks |
 | CI selection logic, build workflow or unrecognized paths | Full suite |
 
-Version tags and manual **Build and test** runs always select the full suite. Only an eligible version tag push can publish a release. When adding a new component or shared input, update [the selection rules](scripts/ci_scope.py) and run `python3 -B scripts/test_ci_scope.py`.
+Version tags and manual **Build and test** runs always select the full suite. Only an eligible version tag push can publish a release. A manual run on `main` can also rehearse Mac signing without publishing. When adding a new component or shared input, update [the selection rules](scripts/ci_scope.py) and run `python3 -B scripts/test_ci_scope.py`.
 
 ## Dependency updates
 
@@ -56,6 +56,6 @@ Use whole messages and stable keys. Keep protocol values independent of visible 
 
 ## Releases
 
-Maintainers update the Cargo version and lockfile in a pull request. After it merges, follow the [release guide](docs/releases.md) to sign and tag the resulting commit on `main`. The publishing job requires all builds to pass. Never add signing credentials or private connection details to the repository.
+Maintainers update the Cargo version and lockfile in a pull request. After it merges, follow the [release guide](docs/releases.md) to tag the resulting commit on `main`. The publishing job requires all builds to pass and a maintainer’s approval to sign the Mac apps. Never add signing credentials or private connection details to the repository.
 
 Contributions are accepted under AGPL-3.0-only. Include attribution and license information for any third-party assets.

@@ -2,6 +2,8 @@
 set -euo pipefail
 platform=$1
 mkdir -p dist
+# Builds up to alpha 7 used a separate counter that reached 107. Stay above it.
+build=$((1000 + ${GITHUB_RUN_NUMBER:-0}))
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 : "${version:?Missing package version}"
 stage=$(mktemp -d)
@@ -24,7 +26,7 @@ case "$platform" in
     app="$stage/NodRelio.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp assets/NodRelio.icns "$app/Contents/Resources/"
-    cp "${NODRELIO_BINARY:-target/release/nodrelio}" "$app/Contents/MacOS/NodRelio"
+    cp target/release/nodrelio "$app/Contents/MacOS/NodRelio"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -34,7 +36,7 @@ case "$platform" in
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>NodRelio.icns</string>
 <key>CFBundleShortVersionString</key><string>${version%%-*}</string>
-<key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}</string>
+<key>CFBundleVersion</key><string>$build</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>NodRelio uses the microphone when you call or accept a call during a session.</string>
 </dict></plist>

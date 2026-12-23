@@ -1,12 +1,12 @@
 # Releasing NodRelio
 
-Release maintainers use Xcode on a trusted Mac to sign and notarize both archives. Contributor builds and pull requests need no Apple account. Keep the release machine, keychain, tag creation permissions and GitHub Actions workflows protected. Never distribute the Xcode archives or logs.
+GitHub Actions builds every package from a version tag, then signs and notarizes the Mac apps. Windows and Linux packages are unsigned. Contributor builds and pull requests need no Apple account. Protect tag creation, the workflows and the `release` environment.
 
 ## Preparing the release
 
-Create a branch from the latest `main` and submit all changes, including the Cargo version and lockfile, in a pull request. Wait for required checks, resolve discussions and merge the pull request. Only then prepare signed artifacts. Use the resulting commit on `main`, even if the pull request was squashed or rebased.
+Create a branch from the latest `main` and submit all changes, including the Cargo version and lockfile, in a pull request. Wait for required checks, resolve discussions and merge the pull request. Only then create the draft and tag. Use the resulting commit on `main`, even if the pull request was squashed or rebased.
 
-Start with a clean checkout on the signing Mac. Keep the same commit checked out through publication.
+Start with a clean checkout. Keep the same commit checked out through publication.
 
 ```sh
 git switch main
@@ -23,30 +23,35 @@ npm install --prefix target/icons --no-save @resvg/resvg-js@2.6.2
 NODE_PATH="$PWD/target/icons/node_modules" node scripts/icons.cjs
 ```
 
-## Signing outside GitHub
+## Setting up Mac signing
 
-Sign in to Xcode with Developer ID distribution privileges and install CMake and the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`. Supply these variables to the local process through a private environment. Keep credentials in Xcode and the login keychain.
+Do this once, and again when the certificate expires or a credential is replaced.
 
-- `NODRELIO_APPLE_TEAM_ID` selects the signing team. The team's public ID and certificate holder are visible in distributed signatures.
-- `NODRELIO_SERVER` sets the HTTPS origin. Recipients can inspect it in the app.
-- `NODRELIO_BUILD_NUMBER` is a unique increasing numeric build number.
-
-Configure the GitHub Actions secrets `NODRELIO_APPLE_TEAM_ID` for signature verification, `NODRELIO_SERVER` for Linux and Windows packages, and `NODRELIO_UPDATE_SIGNING_KEY` for update metadata. No Apple private key, Apple password or App Store Connect token belongs in CI.
-
-Build from the exact release commit. `assets/NodRelio.entitlements` allows microphone access under the hardened runtime. `verify-macs.sh` fails if the exported app lost it. Xcode may provision a managed certificate and uploads each app to Apple's notarization service.
+1. In the repository settings, create an environment named `release`. Allow only the `main` branch and `v*` tags, and add a required reviewer. Leave **Prevent self-review** off if there is only one maintainer.
+2. In Xcode, open **Settings → Accounts → Manage Certificates** and add a **Developer ID Application** certificate. Only the account holder can create it. A cloud-managed certificate has no private key to export.
+3. In Keychain Access, export that certificate with its private key as a `.p12` file with a strong password.
+4. In App Store Connect, open **Users and Access → Integrations** and create a team key with the Developer role. Download the `.p8` file and note the key ID and issuer ID.
+5. Store the values as secrets of the `release` environment, not of the repository. Commands without a file ask for the value.
 
 ```sh
-bash scripts/apple-release.sh submit arm64
-bash scripts/apple-release.sh submit x86_64
+base64 -i certificate.p12 | gh secret set NODRELIO_APPLE_CERTIFICATE --env release
+gh secret set NODRELIO_APPLE_CERTIFICATE_PASSWORD --env release
+gh secret set NODRELIO_APPLE_API_KEY --env release < AuthKey.p8
+gh secret set NODRELIO_APPLE_API_KEY_ID --env release
+gh secret set NODRELIO_APPLE_API_ISSUER --env release
 ```
 
-After notarization, collect each completed archive. If Apple is still processing it, retry only the collect step.
+Keep one offline copy of both files in a password manager and delete the others.
+
+The workflow also needs these repository secrets: `NODRELIO_APPLE_TEAM_ID` to select and verify the certificate, `NODRELIO_SERVER` for the HTTPS origin in official packages, and `NODRELIO_UPDATE_SIGNING_KEY` for update metadata. The team ID, certificate holder and origin are visible in the published apps.
+
+Rehearse the signing without publishing anything. Approve the job when GitHub asks.
 
 ```sh
-bash scripts/apple-release.sh collect arm64
-bash scripts/apple-release.sh collect x86_64
-bash scripts/verify-macs.sh
+gh workflow run build.yml --ref main -f sign=true
 ```
+
+`assets/NodRelio.entitlements` allows microphone access under the hardened runtime. `verify-macs.sh` fails if a signed app lost it.
 
 ## Publishing
 
@@ -56,12 +61,12 @@ Prepare English release notes and set `tag` to the Cargo version prefixed with v
 git fetch origin main
 bash scripts/check-release-source.sh
 gh release create "$tag" --target "$(git rev-parse HEAD)" --draft --prerelease \
-  --notes-file target/release-notes.md dist/nodrelio-macos-{arm64,x86_64}.zip
+  --notes-file target/release-notes.md
 git tag -a "$tag" -m "NodRelio $tag"
 git push origin "refs/tags/$tag"
 ```
 
-Only a new version tag push triggers publication. The workflow verifies that the tagged commit is in the first-parent history of `main` before building official packages and again before signing. This excludes intermediate commits on merged branches. The workflow tests the packaged icons, retrieves the two Mac archives from the draft, verifies their architectures, signatures, team and notarization, signs the update manifest, and compares release asset digests before publishing. If checks fail, leave the release in draft while investigating. Confirm the published checksums, Gatekeeper results and Pages update feed before announcing the release.
+Only a new version tag push triggers publication. The workflow verifies that the tagged commit is in the first-parent history of `main` before building official packages and again before signing. This excludes intermediate commits on merged branches. The signing job then waits for approval. Check that the tag and commit are the expected ones before approving. The workflow signs and notarizes both Mac apps, verifies their architectures, signatures, team and tickets, signs the update manifest, attaches all packages to the draft and compares their digests before publishing. If checks fail, leave the release in draft while investigating. Confirm the published checksums, Gatekeeper results and Pages update feed before announcing the release.
 
 From a checkout matching the latest published version, download the published files to a fresh directory and test the feed against the downloaded archive on your current platform.
 

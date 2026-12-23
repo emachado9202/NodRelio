@@ -22,7 +22,7 @@ jobs:
       server: ${{ steps.scope.outputs.server }}
       website: ${{ steps.scope.outputs.website }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -50,7 +50,7 @@ jobs:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
           persist-credentials: false
@@ -96,7 +96,7 @@ jobs:
         run: desktop-file-validate assets/NodRelio.desktop
       - name: Verify staged update with the actual platform archive
         run: cargo test --release --locked update::tests::staged_release -- --ignored
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v')
         with:
           name: nodrelio-${{ matrix.platform }}
@@ -108,7 +108,7 @@ jobs:
     if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -122,10 +122,10 @@ jobs:
     if: needs.changes.outputs.website == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: npm ci && npm test && npm run build
@@ -162,16 +162,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify release source before signing and publishing
         run: bash scripts/check-release-source.sh
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

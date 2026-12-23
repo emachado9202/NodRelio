@@ -1,6 +1,6 @@
 # NodRelio protocol v1
 
-NodRelio uses an ephemeral iroh endpoint and ALPN `nodrelio/1`. The N0 preset provides discovery and relay connectivity. The address is the 32-byte public key interpreted as an unsigned big-endian integer, left-padded to 78 decimal digits. The UI groups digits in sixes.
+NodRelio uses an iroh endpoint with a locally persisted secret key when available and ALPN `nodrelio/1`. The N0 preset provides discovery and relay connectivity. The address is the 32-byte public key interpreted as an unsigned big-endian integer, left-padded to 78 decimal digits. The UI groups digits in sixes.
 
 ## Session lifecycle
 
@@ -17,3 +17,9 @@ The host has 90 seconds to approve sharing and choose control and file permissio
 - Each file offer or request opens a new bidirectional stream if enabled. A request asks the person at the other end to select a file. An offer contains a single file name and byte count. The recipient replies with a boolean after choosing a destination. On acceptance the sender streams the specified bytes and finishes its sending side. The receiver verifies the length and end of stream, publishes a temporary file without replacing an existing path and acknowledges completion.
 
 The protocol is experimental. Use the same version on both computers. Coordinate incompatible changes by bumping the ALPN version.
+
+## Presence protocol v1
+
+Availability uses a separate QUIC connection with ALPN `nodrelio/presence/1`. The responder opens one unidirectional stream, writes one byte and finishes the stream. Value 0 means available and 1 means busy, including pending session approval. The requester limits the reply to one byte and the entire check to seven seconds. Unknown replies, failed connections and timeouts are treated as unreachable. The badge is an observation at the time of the check and does not reserve the device.
+
+The home screen checks saved outgoing devices every 45 seconds, with at most four concurrent checks. Manual refresh restarts the cycle. Leaving the home screen or disabling checks cancels pending probes. A presence connection never enters the desktop handshake and cannot create a recent entry. Older clients that only support `nodrelio/1` cannot answer presence queries.

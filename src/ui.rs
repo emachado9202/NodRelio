@@ -3,6 +3,8 @@ use crate::{
     desktop::{Input, Special},
     i18n::{LANGUAGES, Language},
     net::{self, Access, Event},
+    presence,
+    recent::History,
 };
 use eframe::egui::{self, *};
 use iroh::EndpointId;
@@ -35,6 +37,11 @@ struct Session {
 
 pub struct App {
     id: Option<EndpointId>,
+    persistent: bool,
+    history: History,
+    monitor: presence::Monitor,
+    auto_check: bool,
+    editing: Option<(EndpointId, String)>,
     online: bool,
     settings: bool,
     language: Language,
@@ -97,13 +104,19 @@ impl App {
         cc.egui_ctx.set_style(style);
         let (ui, events) = mpsc::channel(8);
         let (dial, dials) = mpsc::channel(1);
+        let (monitor, worker) = presence::channel();
         tokio::spawn(async move {
-            if let Err(e) = net::run(ui.clone(), dials).await {
+            if let Err(e) = net::run(ui.clone(), dials, worker).await {
                 let _ = ui.send(Event::End(e.to_string())).await;
             }
         });
         Self {
             id: None,
+            persistent: false,
+            history: History::load(cc.storage),
+            monitor,
+            editing: None,
+            auto_check: cc.storage.and_then(|s| s.get_string("presence")).as_deref() != Some("off"),
             online: false,
             settings: false,
             language,
@@ -123,7 +136,10 @@ impl App {
             };
             let s = &mut self.session;
             match event {
-                Event::Ready(id) => self.id = Some(id),
+                Event::Ready(id, persistent) => {
+                    self.id = Some(id);
+                    self.persistent = persistent;
+                }
                 Event::Online => self.online = true,
                 Event::Verify {
                     code,
@@ -132,6 +148,7 @@ impl App {
                 } => {
                     self.notice.clear();
                     self.settings = false;
+                    self.editing = None;
                     *s = Session {
                         host: approve.is_some(),
                         code,
@@ -144,10 +161,14 @@ impl App {
                     ));
                 }
                 Event::Active {
+                    remote,
                     access,
                     input,
                     queue,
                 } => {
+                    if !s.host {
+                        self.history.remember(remote);
+                    }
                     s.access = access;
                     s.input = Some(input);
                     s.queue = Some(queue);
@@ -220,7 +241,15 @@ impl App {
                         self.notice = l.text("copied").into();
                     }
                 });
-                ui.label(RichText::new(l.text("temporary")).size(13.).color(MUTED));
+                ui.label(
+                    RichText::new(l.text(if self.persistent {
+                        "persistent"
+                    } else {
+                        "temporary"
+                    }))
+                    .size(13.)
+                    .color(MUTED),
+                );
             });
         });
         ui.add_space(8.);
@@ -253,18 +282,148 @@ impl App {
                     .inner;
                 if ready && (button.clicked() || enter) {
                     match address::parse(&self.target) {
-                        Ok(id) if Some(id) == self.id => self.notice = l.text("self").into(),
-                        Ok(id) => {
-                            if self.dial.try_send(id).is_ok() {
-                                self.connecting = true;
-                                self.notice.clear();
-                            }
-                        }
+                        Ok(id) => self.connect(id),
                         Err(e) => self.notice = e.to_string(),
                     }
                 }
             });
         });
+    }
+
+    fn connect(&mut self, id: EndpointId) {
+        if Some(id) == self.id {
+            self.notice = self.language.text("self").into();
+            return;
+        }
+        if self.id.is_some() && !self.connecting && self.dial.try_send(id).is_ok() {
+            self.target = address::format(id);
+            self.connecting = true;
+            self.notice.clear();
+        }
+    }
+
+    fn recents(&mut self, ui: &mut Ui) {
+        use crate::cards::Action;
+        let l = self.language;
+        let items = self.history.ordered();
+        let mut refresh = false;
+        let mut choice = None;
+        ui.add_space(10.);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(l.text("recent")).size(21.).strong());
+            if !items.is_empty() && self.auto_check {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    refresh = ui
+                        .add_enabled(!self.connecting, Button::new(l.text("refresh")))
+                        .clicked();
+                });
+            }
+        });
+        if items.is_empty() {
+            ui.colored_label(MUTED, l.text("empty"));
+        } else {
+            let gap = 12.;
+            let columns = (((ui.available_width() + gap) / 201.) as usize).clamp(1, 4);
+            let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+            let results = self.monitor.results.borrow();
+            for row in items.chunks(columns) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for item in row {
+                        let status = results.get(&item.id).copied();
+                        let action = ui
+                            .push_id(item.id, |ui| {
+                                crate::cards::device(ui, item, width, l, status, self.auto_check)
+                            })
+                            .inner;
+                        if let Some(a) = action {
+                            choice = Some((item.id, a));
+                        }
+                    }
+                });
+            }
+        }
+        if let Some((id, action)) = choice {
+            match action {
+                Action::Connect => self.connect(id),
+                Action::Toggle => {
+                    if !self.history.toggle(id) {
+                        self.notice = l.text("pin_limit").into()
+                    }
+                }
+                Action::Rename => {
+                    if let Some(item) = self.history.get_mut(id) {
+                        self.editing = Some((id, item.name.clone()));
+                    }
+                }
+                Action::Copy => {
+                    ui.ctx().copy_text(address::format(id));
+                    self.notice = l.text("copied").into();
+                }
+                Action::Forget => {
+                    self.history.forget(id);
+                    if address::parse(&self.target).ok() == Some(id) {
+                        self.target.clear();
+                    }
+                }
+            }
+        }
+        if refresh {
+            self.sync_checks(true);
+        }
+    }
+
+    fn sync_checks(&self, refresh: bool) {
+        let ids = if self.auto_check
+            && self.id.is_some()
+            && !self.connecting
+            && self.session.stop.is_none()
+            && self.session.input.is_none()
+        {
+            self.history
+                .ordered()
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.monitor.update(ids, refresh);
+    }
+
+    fn rename(&mut self, ctx: &Context) {
+        let Some((id, name)) = &mut self.editing else {
+            return;
+        };
+        let l = self.language;
+        let mut done = false;
+        Modal::new(Id::new("name")).show(ctx, |ui| {
+            ui.heading(l.text("rename"));
+            ui.label(l.text("name_hint"));
+            let input = ui.add(
+                TextEdit::singleline(name)
+                    .char_limit(40)
+                    .hint_text(l.text("remote_device")),
+            );
+            input.request_focus();
+            ui.horizontal(|ui| {
+                if action(ui, l.text("save_name"), BLUE).clicked()
+                    || ui.input(|i| i.key_pressed(Key::Enter))
+                {
+                    if let Some(item) = self.history.get_mut(*id) {
+                        item.name = name.trim().to_owned();
+                    }
+                    done = true;
+                }
+                if ui.button(l.text("cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape))
+                {
+                    done = true;
+                }
+            });
+        });
+        if done {
+            self.editing = None;
+        }
     }
 
     fn verify(&mut self, ui: &mut Ui) {
@@ -427,6 +586,11 @@ impl App {
 
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.history.save(storage);
+        storage.set_string(
+            "presence",
+            if self.auto_check { "on" } else { "off" }.into(),
+        );
         storage.set_string("language", LANGUAGES[self.language.0].0.into());
     }
 
@@ -457,7 +621,7 @@ impl eframe::App for App {
                     return;
                 }
                 ScrollArea::vertical().show(ui, |ui| {
-                    let width = ui.available_width().min(660.);
+                    let width = ui.available_width().min(840.);
                     ui.vertical_centered(|ui| {
                         ui.set_width(width);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -469,6 +633,10 @@ impl eframe::App for App {
                             }
                             if !self.notice.is_empty() {
                                 ui.colored_label(BLUE, &self.notice);
+                            }
+                            if self.session.stop.is_none() {
+                                self.recents(ui);
+                                ui.add_space(8.);
                             }
                             ui.horizontal(|ui| {
                                 ui.small(format!("NodRelio  {}", env!("CARGO_PKG_VERSION")));
@@ -487,6 +655,9 @@ impl eframe::App for App {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                ui.checkbox(&mut self.auto_check, l.text("auto_check"));
+                ui.small(l.text("auto_hint"));
+                ui.separator();
                 ComboBox::from_label(l.text("language"))
                     .selected_text(LANGUAGES[l.0].1)
                     .show_ui(ui, |ui| {
@@ -495,6 +666,8 @@ impl eframe::App for App {
                         }
                     });
             });
+        self.rename(ctx);
+        self.sync_checks(false);
     }
 }
 

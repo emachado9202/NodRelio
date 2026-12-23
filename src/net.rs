@@ -1,6 +1,6 @@
 use crate::{
     desktop::{self, Input},
-    files, wire,
+    files, presence, wire,
 };
 use anyhow::{Context, Result, ensure};
 use eframe::egui::ColorImage;
@@ -25,7 +25,7 @@ pub struct Access {
 }
 
 pub enum Event {
-    Ready(EndpointId),
+    Ready(EndpointId, bool),
     Online,
     Verify {
         code: String,
@@ -33,6 +33,7 @@ pub enum Event {
         stop: oneshot::Sender<()>,
     },
     Active {
+        remote: EndpointId,
         access: Access,
         input: mpsc::Sender<Input>,
         queue: mpsc::Sender<Option<PathBuf>>,
@@ -48,50 +49,96 @@ pub enum Event {
     End(String),
 }
 
-pub async fn run(ui: Ui, mut dials: mpsc::Receiver<EndpointId>) -> Result<()> {
-    let ep = Endpoint::builder(presets::N0)
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await?;
-    ui.send(Event::Ready(ep.id())).await?;
-    let online = ep.clone();
-    let status = ui.clone();
-    tokio::spawn(async move {
-        online.online().await;
-        let _ = status.send(Event::Online).await;
-    });
+pub async fn run(
+    ui: Ui,
+    dials: mpsc::Receiver<EndpointId>,
+    worker: presence::Worker,
+) -> Result<()> {
+    let identity = crate::identity::Identity::local();
+    let mut builder =
+        Endpoint::builder(presets::N0).alpns(vec![ALPN.to_vec(), presence::ALPN.to_vec()]);
+    if let Some(id) = &identity {
+        builder = builder.secret_key(id.key.clone());
+    }
+    let ep = builder.bind().await?;
+    ui.send(Event::Ready(ep.id(), identity.is_some())).await?;
+    let online = ep.online();
+    tokio::pin!(online);
+    let network = async {
+        tokio::select! {
+            result = serve(&ep, &ui, dials) => result,
+            _ = worker.run(&ep) => Ok(()),
+        }
+    };
+    tokio::pin!(network);
+    let result = tokio::select! {
+        result = &mut network => result,
+        _ = &mut online => {
+            let _ = ui.send(Event::Online).await;
+            network.await
+        }
+    };
+    ep.close().await;
+    result
+}
+
+async fn serve(ep: &Endpoint, ui: &Ui, mut dials: mpsc::Receiver<EndpointId>) -> Result<()> {
+    // Handshakes and presence replies must stay responsive during the single desktop session.
+    const MAX_PENDING: usize = 16;
+    let mut accepts = tokio::task::JoinSet::new();
+    let mut replies = tokio::task::JoinSet::new();
+    let mut active = tokio::task::JoinSet::new();
     loop {
-        let connection = tokio::select! {
-            Some(peer) = dials.recv() => {
-                let connect = timeout(Duration::from_secs(25),ep.connect(peer,ALPN)).await;
-                match connect {
-                    Ok(Ok(c)) => (c,false),
-                    _ => {
-                        ui.send(Event::End("Could not reach this address. Check the number and try again.".into())).await?;
-                        continue;
-                    }
-                }
+        tokio::select! {
+            _ = ui.closed() => return Ok(()),
+            Some(peer) = dials.recv(), if active.is_empty() => {
+                let ep = ep.clone();
+                let ui = ui.clone();
+                active.spawn(async move {
+                    let attempt = timeout(Duration::from_secs(25), ep.connect(peer, ALPN)).await;
+                    let Ok(Ok(c)) = attempt else {
+                        return "Could not reach this address. Check the number and try again.".into();
+                    };
+                    connected(c, false, ui).await
+                });
             }
             Some(incoming) = ep.accept() => {
-                let Ok(Ok(c)) = timeout(Duration::from_secs(6),async { incoming.await }).await else { continue };
-                (c,true)
+                if accepts.len() >= MAX_PENDING {
+                    incoming.refuse();
+                } else {
+                    accepts.spawn(async move {
+                        timeout(Duration::from_secs(6), async { incoming.await }).await
+                    });
+                }
             }
-            _ = ui.closed() => break,
-        };
-        let (conn, host) = connection;
-        let result = tokio::select! {
-            result = session(&conn,host,&ui) => result,
-            _ = ui.closed() => break,
-        };
-        conn.close(0u32.into(), b"closed");
-        let message = match result {
-            Ok(()) => "Session ended".to_owned(),
-            Err(e) => format!("Session ended · {e}"),
-        };
-        ui.send(Event::End(message)).await?;
+            Some(result) = accepts.join_next() => {
+                let Ok(Ok(Ok(c))) = result else { continue };
+                let busy = !active.is_empty();
+                match c.alpn() {
+                    presence::ALPN if replies.len() < MAX_PENDING => {
+                        replies.spawn(timeout(Duration::from_secs(4), presence::reply(c, busy)));
+                    }
+                    ALPN if !busy => {
+                        active.spawn(connected(c, true, ui.clone()));
+                    }
+                    _ => c.close(1u32.into(), b"busy"),
+                }
+            }
+            Some(_) = replies.join_next() => {}
+            Some(result) = active.join_next() => {
+                ui.send(Event::End(result?)).await?;
+            }
+        }
     }
-    ep.close().await;
-    Ok(())
+}
+
+async fn connected(conn: Connection, host: bool, ui: Ui) -> String {
+    let result = session(&conn, host, &ui).await;
+    conn.close(0u32.into(), b"closed");
+    match result {
+        Ok(()) => "Session ended".to_owned(),
+        Err(e) => format!("Session ended · {e}"),
+    }
 }
 
 fn verification(conn: &Connection) -> Result<String> {
@@ -149,6 +196,7 @@ async fn exchange(conn: &Connection, host: bool, ui: &Ui, stop: oneshot::Sender<
     let (input, mut commands) = mpsc::channel::<Input>(128);
     let (queue, pending) = mpsc::channel(1);
     ui.send(Event::Active {
+        remote: conn.remote_id(),
         access,
         input,
         queue,
@@ -214,6 +262,68 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn presence_does_not_prompt_or_disrupt_sessions() -> Result<()> {
+        use presence::Status;
+        let host = Endpoint::builder(presets::Minimal)
+            .alpns(vec![ALPN.to_vec(), presence::ALPN.to_vec()])
+            .bind()
+            .await?;
+        let viewer = Endpoint::bind(presets::Minimal).await?;
+        let probe = Endpoint::bind(presets::Minimal).await?;
+        let addr = host.addr();
+        let (tx, mut events) = mpsc::channel(8);
+        let (_dial, rx) = mpsc::channel(1);
+        let server = tokio::spawn(async move { serve(&host, &tx, rx).await });
+        assert_eq!(
+            presence::check(&viewer, addr.clone()).await?,
+            Status::Available
+        );
+        assert!(events.try_recv().is_err());
+        let conn = timeout(Duration::from_secs(8), viewer.connect(addr.clone(), ALPN)).await??;
+        let mut client = start(conn, false);
+        let Event::Verify {
+            stop,
+            approve: Some(approve),
+            ..
+        } = next(&mut events).await
+        else {
+            panic!()
+        };
+        let Event::Verify { stop: _hold, .. } = next(&mut client).await else {
+            panic!()
+        };
+        assert_eq!(presence::check(&probe, addr.clone()).await?, Status::Busy);
+        approve.send(Access::default()).unwrap();
+        let Event::Active {
+            remote,
+            input: _in,
+            queue: _q,
+            ..
+        } = next(&mut events).await
+        else {
+            panic!()
+        };
+        assert_eq!(remote, viewer.id());
+        let Event::Active {
+            input: _i,
+            queue: _out,
+            ..
+        } = next(&mut client).await
+        else {
+            panic!()
+        };
+        assert_eq!(presence::check(&probe, addr.clone()).await?, Status::Busy);
+        assert!(matches!(next(&mut client).await, Event::Frame(_)));
+        assert!(events.try_recv().is_err());
+        let _ = stop.send(());
+        assert!(matches!(next(&mut events).await, Event::End(_)));
+        assert_eq!(presence::check(&probe, addr).await?, Status::Available);
+        assert!(events.try_recv().is_err());
+        server.abort();
+        Ok(())
     }
 
     #[tokio::test]
@@ -286,6 +396,7 @@ mod tests {
             queue: download,
             access: granted,
             input: _two,
+            ..
         } = next(&mut viewer).await
         else {
             panic!()
@@ -387,6 +498,38 @@ async fn discover_by_number() -> Result<()> {
         assert_eq!(verification(&a)?, verification(&b)?);
         a.close(0u32.into(), b"test");
         tokio::join!(host.close(), client.close());
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+#[ignore = "uses the public discovery service"]
+async fn presence_by_number() -> Result<()> {
+    timeout(Duration::from_secs(45), async {
+        let host = Endpoint::builder(presets::N0)
+            .alpns(vec![ALPN.to_vec(), presence::ALPN.to_vec()])
+            .bind()
+            .await?;
+        let client = Endpoint::bind(presets::N0).await?;
+        tokio::join!(host.online(), client.online());
+        let remote = crate::address::parse(&crate::address::format(host.id()))?;
+        let (ui, mut events) = mpsc::channel(4);
+        let (_dial, dials) = mpsc::channel(1);
+        let server = tokio::spawn(async move { serve(&host, &ui, dials).await });
+        let (mut monitor, worker) = presence::channel();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        monitor.update(vec![remote], false);
+        let network = tokio::spawn(async move { worker.run(&client).await });
+        let result = monitor
+            .results
+            .wait_for(|r| r.contains_key(&remote))
+            .await?[&remote];
+        assert_eq!(result, presence::Status::Available);
+        assert!(events.try_recv().is_err());
+        drop(monitor);
+        network.await?;
+        server.abort();
         Ok::<_, anyhow::Error>(())
     })
     .await?

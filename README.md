@@ -9,7 +9,7 @@ NodRelio is a Rust desktop app for helping someone at another computer. Share th
 
 [Download the latest alpha](https://github.com/emachado9202/NodRelio/releases) · [Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/emachado9202/NodRelio/issues/new)
 
-![The NodRelio home screen with a temporary address and a field for connecting to another computer](docs/home.png)
+![NodRelio home screen with four sample recent devices showing availability and a favorite](docs/home.png)
 
 ## Install
 
@@ -35,13 +35,22 @@ Windows builds are unsigned. macOS builds have an ad hoc signature and are not n
 
 With file transfers enabled, either person can use **Send file** or **Request file**. The sender chooses a file and the recipient chooses a folder. Requests never enumerate remote folders. Transfers are limited to 4 GiB per file. Existing files are preserved. Choose a simple name with letters, digits, spaces, dots, underscores, hyphens or parentheses.
 
+## Reconnect to a recent device
+
+After the other person approves an outgoing session, the computer appears under **Recent sessions**. Select its card to send a new request. The host still needs to approve every session. The screenshot above uses sample devices.
+
+- The star keeps favorites at the front. The menu lets you rename a device locally, copy its full address or remove it. Hover over a card to see the address. The history holds 12 devices, including up to 11 favorites.
+- A green **Available** badge means NodRelio answered and can accept a request. Amber **Busy** means the app is connecting or handling another session. Red **Unreachable** means the check failed. A network problem or an older release can also cause this result. You can still try connecting.
+- Checks run on the home screen every 45 seconds. Use **Refresh** for an immediate check, or turn off **Check recent devices automatically** in Settings to stop outgoing checks. The app still answers incoming status queries.
+- Use alpha 2 or later on both computers. After upgrading from alpha 1, copy the new address once. Earlier sessions were never stored and cannot be imported.
+
 ## How it works
 
-The 78-digit address encodes an ephemeral public key in decimal. Spaces are optional. Restarting the app creates a new address. The separate verification code is bound to the current connection.
+The 78-digit address encodes a public key in decimal. Spaces are optional. NodRelio stores its identity in the local user profile so the address survives restarts. If the key is unavailable or another instance holds it, the app shows a temporary address. The separate verification code is bound to the current connection.
 
 [Obtain a source copy](https://github.com/emachado9202/NodRelio) and see [the protocol](docs/protocol.md) for details. NodRelio uses iroh's public discovery and relay services and tries to establish a direct QUIC path. Availability and performance depend on those services and your network. No separate NodRelio server is required.
 
-This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, audio, unattended access, persistent device IDs and resumable transfers are outside this alpha.
+This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, audio, unattended access and resumable transfers are outside this alpha.
 
 ## Build from source
 

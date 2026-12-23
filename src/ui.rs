@@ -115,7 +115,7 @@ impl App {
         style
             .text_styles
             .insert(TextStyle::Button, FontId::proportional(14.));
-        cc.egui_ctx.set_style(style);
+        cc.egui_ctx.set_global_style(style);
         let background = Background::new(cc, language);
         let mut preferences = Settings::default();
         preferences.updates.load(cc.storage);
@@ -494,7 +494,7 @@ impl App {
         };
         let l = self.language;
         let mut done = false;
-        Modal::new(Id::new("name")).show(ctx, |ui| {
+        Modal::new(Id::unique("name")).show(ctx, |ui| {
             ui.heading(l.text("rename"));
             ui.label(l.text("name_hint"));
             let input = ui.add(
@@ -710,7 +710,7 @@ impl App {
             if s.access.control {
                 ui.small(l.text("focus"));
             }
-            let size = texture.size_vec2();
+            let size = texture.resolution_vec2();
             let scale = (ui.available_width() / size.x)
                 .min(ui.available_height() / size.y)
                 .max(0.01);
@@ -746,7 +746,9 @@ impl eframe::App for App {
         storage.set_string("language", LANGUAGES[self.language.0].0.into());
     }
 
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+    // eframe skips `ui` while the window is hidden, minimized or covered. Handle session
+    // events, tray actions and close requests here so the app answers from the background.
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let l = self.language;
         self.background.poll(ctx, l);
         self.poll(ctx);
@@ -771,10 +773,15 @@ impl eframe::App for App {
             self.editing = None;
             self.background.hide(ctx);
         }
-        if self.background.hidden {
-            self.monitor.update(Vec::new(), false);
+        self.sync_checks(false);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        if self.background.quitting || self.background.hidden {
             return;
         }
+        let l = self.language;
+        let ctx = &ui.ctx().clone();
         if ctx.input(|i| i.key_pressed(Key::F12)) {
             self.session.disconnect();
         }
@@ -783,17 +790,17 @@ impl eframe::App for App {
         } else {
             150
         }));
-        TopBottomPanel::top("header")
-            .exact_height(66.)
+        Panel::top("header")
+            .exact_size(66.)
             .frame(
                 Frame::new()
                     .fill(Color32::WHITE)
                     .inner_margin(Margin::symmetric(24, 14)),
             )
-            .show(ctx, |ui| self.header(ui));
+            .show(ui, |ui| self.header(ui));
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(18))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 if self.session.input.is_some() {
                     self.active(ui);
                     return;
@@ -835,7 +842,7 @@ impl eframe::App for App {
             });
         Window::new(l.text("settings"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .id(Id::new("preferences"))
+            .id(Id::unique("preferences"))
             .open(&mut self.settings)
             .collapsible(false)
             .resizable(false)
@@ -853,7 +860,6 @@ impl eframe::App for App {
             self.preferences.clear();
         }
         self.rename(ctx);
-        self.sync_checks(false);
     }
 }
 

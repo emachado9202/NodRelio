@@ -7,7 +7,10 @@ mod desktop;
 mod directory;
 mod files;
 mod i18n;
+mod icon;
 mod identity;
+#[cfg(target_os = "linux")]
+mod launcher;
 mod net;
 mod permissions;
 mod presence;
@@ -38,6 +41,8 @@ fn run() -> eframe::Result {
         "NodRelio",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_app_id("NodRelio")
+                .with_icon(icon::window())
                 .with_inner_size([900., 768.])
                 .with_min_inner_size([560., 540.]),
             ..Default::default()

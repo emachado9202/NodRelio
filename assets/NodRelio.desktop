@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NodRelio
+Comment=Share your desktop and transfer files
+Exec=nodrelio
+Icon=NodRelio
+StartupWMClass=nodrelio
+Terminal=false
+Categories=Network;RemoteAccess;

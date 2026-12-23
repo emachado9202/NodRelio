@@ -22,11 +22,15 @@ Download the archive for each computer from [Releases](https://github.com/emacha
 | macOS on Intel | nodrelio-macos-x86_64.zip | Open NodRelio.app |
 | Linux x64 | nodrelio-linux-x86_64.tar.gz | Run `./nodrelio` in an X11 session |
 
-Windows builds are unsigned. macOS builds have an ad hoc signature and are not notarized. Your OS may block them. You can also [build from source](#build-from-source). On macOS the host needs Screen Recording permission to share and Accessibility permission to enable control. Restart after granting permissions if prompted. The Linux binary targets Ubuntu 24.04 with X11 and PipeWire libraries. Wayland hosting is experimental.
+Official macOS archives starting with alpha 6 are signed with Developer ID and notarized by Apple. Move NodRelio.app to Applications before opening it. Windows builds are unsigned and may trigger a SmartScreen prompt. You can also [build from source](#build-from-source). On macOS the host needs Screen Recording permission to share and Accessibility permission to enable control. Restart after granting permissions if prompted. The Linux binary targets Ubuntu 24.04 with X11 and PipeWire libraries. Wayland hosting is experimental.
+
+### Desktop icons
+
+On Windows, extract the ZIP before opening NodRelio.exe. The app icon is embedded in the executable. On Linux, place the binary in a permanent location, open **Settings → General** and select **Add to applications menu**. This saves the launcher and icons under your user data directory without administrator privileges. Repeat after moving the executable. An extracted Linux executable may still show a generic file icon. Use the launcher for the branded icon.
 
 ## Updates
 
-Install alpha 5 manually if you have an older version. Official builds starting with alpha 5 check for updates at startup and every six hours while idle. Go to **Settings → Updates** to change this preference or check now. Source builds default to manual checks and link to releases instead of replacing your build.
+If you have alpha 4 or earlier, install the latest version manually. Official builds starting with alpha 5 check for updates at startup and every six hours while idle. Go to **Settings → Updates** to change this preference or check now. Source builds default to manual checks and link to releases instead of replacing your build.
 
 When an update appears on the home screen, review **Release notes**, choose **Later** or select **Download update**. When verification finishes, choose **Install & restart** while disconnected. Closing the app before installing discards the staged package. In tray mode, open the window to see the notice. If the app folder is read-only, use the manual download link. Settings, device identity and history are stored separately from the application.
 
@@ -104,3 +108,5 @@ For development without configuration, the app uses the public iroh test network
 ## Contributing and license
 
 The interface and project documentation are in English. See [the contribution guide](CONTRIBUTING.md) for testing, localization and pull requests. NodRelio is licensed under the [GNU Affero General Public License version 3 only](LICENSE).
+
+Maintainers can find icon regeneration, macOS signing and publication instructions in [Releasing NodRelio](docs/releases.md).

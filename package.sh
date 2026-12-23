@@ -2,6 +2,8 @@
 set -euo pipefail
 platform=$1
 mkdir -p dist
+version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+: "${version:?Missing package version}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp README.md LICENSE "$stage/"
@@ -9,6 +11,8 @@ out="$PWD/dist/nodrelio-$platform"
 case "$platform" in
   linux-*)
     cp target/release/nodrelio "$stage/"
+    cp website/mark.svg "$stage/NodRelio.svg"
+    cp assets/NodRelio.desktop "$stage/"
     tar czf "$out.tar.gz" -C "$stage" .
     ;;
   windows-*)
@@ -18,8 +22,9 @@ case "$platform" in
     ;;
   macos-*)
     app="$stage/NodRelio.app"
-    mkdir -p "$app/Contents/MacOS"
-    cp target/release/nodrelio "$app/Contents/MacOS/NodRelio"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp assets/NodRelio.icns "$app/Contents/Resources/"
+    cp "${NODRELIO_BINARY:-target/release/nodrelio}" "$app/Contents/MacOS/NodRelio"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -27,12 +32,16 @@ case "$platform" in
 <key>CFBundleIdentifier</key><string>io.github.emachado9202.nodrelio</string>
 <key>CFBundleName</key><string>NodRelio</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>NodRelio.icns</string>
+<key>CFBundleShortVersionString</key><string>${version%%-*}</string>
 <key>CFBundleVersion</key><string>${GITHUB_RUN_NUMBER:-1}</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-    codesign --force --sign - "$app"
-    (cd "$stage" && zip -qr "$out.zip" .)
+    codesign --force --options runtime --sign - "$app"
+    codesign --verify --strict "$app"
+    (cd "$stage" && zip -qr "$stage/bundle.zip" NodRelio.app README.md LICENSE)
+    mv "$stage/bundle.zip" "$out.zip"
     ;;
   *) exit 1 ;;
 esac

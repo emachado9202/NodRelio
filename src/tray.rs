@@ -47,29 +47,6 @@ impl Tray {
     }
 }
 
-fn pixels() -> Vec<u8> {
-    let mut data = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let edge = |left: i32, top: i32| {
-                let (u, v) = (x - left, y - top);
-                (0..15).contains(&u)
-                    && (0..12).contains(&v)
-                    && (!(2..13).contains(&u) || !(2..10).contains(&v))
-            };
-            let outside = (x - x.clamp(7, 24)).pow(2) + (y - y.clamp(7, 24)).pow(2) > 49;
-            data.extend_from_slice(if outside {
-                &[0, 0, 0, 0]
-            } else if edge(5, 15) || edge(12, 5) {
-                &[255, 255, 255, 255]
-            } else {
-                &[38, 74, 207, 255]
-            });
-        }
-    }
-    data
-}
-
 #[cfg(any(windows, target_os = "macos"))]
 mod platform {
     use super::*;
@@ -88,7 +65,7 @@ mod platform {
         let handle = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("NodRelio")
-            .with_icon(Icon::from_rgba(pixels(), 32, 32)?)
+            .with_icon(Icon::from_rgba(crate::icon::tray(), 32, 32)?)
             .with_menu_on_left_click(true)
             .build()?;
         let show_id = open.id().clone();
@@ -119,7 +96,7 @@ mod platform {
             "NodRelio".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            let mut data = pixels();
+            let mut data = crate::icon::tray();
             for pixel in data.chunks_exact_mut(4) {
                 pixel.rotate_right(1);
             }

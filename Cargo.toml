@@ -1,6 +1,6 @@
 [package]
 name = "nodrelio"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition = "2024"
 description = "Consent-based remote desktop and file transfer"
 license = "AGPL-3.0-only"
@@ -48,3 +48,6 @@ core-foundation = "0.10"
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5.1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }

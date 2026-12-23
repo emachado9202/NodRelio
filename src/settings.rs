@@ -19,6 +19,8 @@ enum Tab {
 #[derive(Default)]
 pub struct Settings {
     tab: Tab,
+    #[cfg(target_os = "linux")]
+    launcher_status: Option<bool>,
     pub updates: crate::update_ui::Updates,
     permissions: Permissions,
     form: Option<Form>,
@@ -71,6 +73,16 @@ impl Settings {
             .show(ui, |ui| match self.tab {
                 Tab::General => {
                     background.settings(ui, l);
+                    #[cfg(target_os = "linux")]
+                    {
+                        ui.separator();
+                        if ui.button(l.text("install_launcher")).clicked() {
+                            self.launcher_status = Some(crate::launcher::install().is_ok());
+                        }
+                        if let Some(ok) = self.launcher_status {
+                            ui.small(l.text(if ok { "launcher_ok" } else { "launcher_failed" }));
+                        }
+                    }
                     ui.separator();
                     ui.checkbox(checks, l.text("auto_check"));
                     ui.small(l.text("auto_hint"));

@@ -5,3 +5,8 @@
 /website/dist/
 /website/node_modules/
 /server/target/
+.env
+.env.*
+*.p12
+*.p8
+*.xcarchive/

@@ -2,6 +2,18 @@
 
 Release maintainers use Xcode on a trusted Mac to sign and notarize both archives. Contributor builds and pull requests need no Apple account. Keep the release machine, keychain, tag creation permissions and GitHub Actions workflows protected. Never distribute the Xcode archives or logs.
 
+## Preparing the release
+
+Create a branch from the latest `main` and submit all changes, including the Cargo version and lockfile, in a pull request. Wait for required checks, resolve discussions and merge the pull request. Only then prepare signed artifacts. Use the resulting commit on `main`, even if the pull request was squashed or rebased.
+
+Start with a clean checkout on the signing Mac. Keep the same commit checked out through publication.
+
+```sh
+git switch main
+git pull --ff-only origin main
+bash scripts/check-release-source.sh
+```
+
 ## Icons
 
 The source is `website/mark.svg`. Commit the generated assets so contributors can build without installing design tools. To regenerate them on macOS with Node.js and iconutil, run the following from the repository root.
@@ -38,16 +50,18 @@ bash scripts/verify-macs.sh
 
 ## Publishing
 
-Push the release commit to main first. Prepare English release notes and set `tag` to the Cargo version prefixed with v. Create a draft before pushing the matching annotated tag. For a stable release omit the prerelease flag.
+Prepare English release notes and set `tag` to the Cargo version prefixed with v. Only the release maintainer can create version tags. Create a draft before pushing the matching annotated tag. For a stable release omit the prerelease flag.
 
 ```sh
+git fetch origin main
+bash scripts/check-release-source.sh
 gh release create "$tag" --target "$(git rev-parse HEAD)" --draft --prerelease \
   --notes-file target/release-notes.md dist/nodrelio-macos-{arm64,x86_64}.zip
 git tag -a "$tag" -m "NodRelio $tag"
 git push origin "refs/tags/$tag"
 ```
 
-The tag workflow tests the packaged icons, retrieves the two Mac archives from the draft, verifies their architectures, signatures, team and notarization, signs the update manifest, and compares release asset digests before publishing. If checks fail, leave the release in draft while investigating. Confirm the published checksums, Gatekeeper results and Pages update feed before announcing the release.
+Only a new version tag push triggers publication. The workflow verifies that the tagged commit is in the first-parent history of `main` before building official packages and again before signing. This excludes intermediate commits on merged branches. The workflow tests the packaged icons, retrieves the two Mac archives from the draft, verifies their architectures, signatures, team and notarization, signs the update manifest, and compares release asset digests before publishing. If checks fail, leave the release in draft while investigating. Confirm the published checksums, Gatekeeper results and Pages update feed before announcing the release.
 
 From a checkout matching the latest published version, download the published files to a fresh directory and test the feed against the downloaded archive on your current platform.
 

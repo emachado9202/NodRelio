@@ -48,3 +48,11 @@ git push origin "refs/tags/$tag"
 ```
 
 The tag workflow tests the packaged icons, retrieves the two Mac archives from the draft, verifies their architectures, signatures, team and notarization, signs the update manifest, and compares release asset digests before publishing. If checks fail, leave the release in draft while investigating. Confirm the published checksums, Gatekeeper results and Pages update feed before announcing the release.
+
+From a checkout matching the latest published version, download the published files to a fresh directory and test the feed against the downloaded archive on your current platform.
+
+```sh
+export NODRELIO_RELEASE_DIR="$PWD/target/published-$tag"
+gh release download "$tag" --dir "$NODRELIO_RELEASE_DIR"
+cargo test --locked --release update::tests::published_feed -- --ignored
+```

@@ -386,15 +386,15 @@ mod tests {
         let release = parse(
             &data,
             &hex::decode(PUBLIC_KEY.trim())?,
-            &Version::parse("0.1.0-alpha.4")?,
+            &Version::parse("0.1.0-alpha.5")?,
         )?
         .context("Missing published update")?;
         assert_eq!(release.version.to_string(), CURRENT);
         let bytes = download(&release, |_| {}).await?;
-        assert_eq!(
-            bytes,
-            fs::read(Path::new("target/published-alpha5").join(package()?))?
-        );
+        let folder = std::env::var_os("NODRELIO_RELEASE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("dist"));
+        assert_eq!(bytes, fs::read(folder.join(package()?))?);
         assert!(check().await?.is_none());
         Ok(())
     }

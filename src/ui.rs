@@ -10,6 +10,7 @@ use crate::{
     presence,
     recent::History,
     settings::Settings,
+    star::{self, Star},
     voice::Mic,
 };
 use eframe::egui::{self, *};
@@ -50,6 +51,7 @@ struct Session {
     call: Status,
     call_start: Option<Instant>,
     show_devices: bool,
+    since: Option<Instant>,
 }
 
 pub struct App {
@@ -72,6 +74,7 @@ pub struct App {
     events: mpsc::Receiver<Event>,
     dial: mpsc::Sender<Target>,
     session: Session,
+    star: Star,
 }
 
 fn action(ui: &mut Ui, caption: &str, color: Color32) -> Response {
@@ -171,6 +174,7 @@ impl App {
             events,
             dial,
             session: Session::default(),
+            star: Star::load(cc.storage),
         }
     }
 
@@ -259,6 +263,7 @@ impl App {
                     s.input = Some(input);
                     s.queue = Some(queue);
                     s.voice = voice;
+                    s.since = Some(Instant::now());
                 }
                 Event::Call(status) => {
                     s.call = status;
@@ -281,6 +286,9 @@ impl App {
                 Event::End(msg) => {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     self.connecting = false;
+                    if s.since.is_some_and(|t| t.elapsed() >= star::USEFUL_SESSION) {
+                        self.star.session();
+                    }
                     *s = Session::default();
                     self.notice = msg;
                 }
@@ -770,6 +778,7 @@ impl eframe::App for App {
         );
         self.preferences.updates.save(storage);
         self.preferences.sound.save(storage);
+        self.star.save(storage);
         storage.set_string("language", LANGUAGES[self.language.0].0.into());
     }
 
@@ -842,7 +851,13 @@ impl eframe::App for App {
                                 self.verify(ui);
                             } else {
                                 if !self.settings {
-                                    self.preferences.updates.banner(ui, l);
+                                    let update = self.preferences.updates.banner(ui, l);
+                                    if !update
+                                        && !self.connecting
+                                        && let Some(message) = self.star.banner(ui, l)
+                                    {
+                                        self.notice = message.into();
+                                    }
                                 }
                                 self.home(ui);
                             }

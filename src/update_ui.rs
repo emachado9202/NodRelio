@@ -106,9 +106,10 @@ impl Updates {
             self.check(ctx);
         }
     }
-    pub fn banner(&mut self, ui: &mut Ui, l: Language) {
+    /// Reports whether an update is shown.
+    pub fn banner(&mut self, ui: &mut Ui, l: Language) -> bool {
         if !self.idle || self.release.is_none() || self.dismissed {
-            return;
+            return false;
         }
         egui::Frame::new()
             .fill(Color32::from_rgb(235, 241, 255))
@@ -120,6 +121,7 @@ impl Updates {
                 self.content(ui, l);
             });
         ui.add_space(8.);
+        true
     }
     pub fn settings(&mut self, ui: &mut Ui, l: Language) {
         ui.strong(format!("NodRelio  {}", update::CURRENT));

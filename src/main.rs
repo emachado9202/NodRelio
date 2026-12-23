@@ -19,6 +19,7 @@ mod permissions;
 mod presence;
 mod recent;
 mod settings;
+mod star;
 mod tray;
 mod ui;
 mod update;

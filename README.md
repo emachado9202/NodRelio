@@ -63,6 +63,8 @@ Enable **Keep NodRelio in the system tray** to stay available after closing the 
 
 **Start in the tray when I sign in** registers an optional login service for the current user. Turn it off to remove the registration. Move the app to a permanent location before enabling it. The service runs in a signed-in desktop session through a macOS LaunchAgent, Windows user startup entry or Linux XDG autostart. Linux needs a StatusNotifierItem-compatible tray. If the tray cannot be created, the window stays accessible. Login before the desktop starts and unlocking the OS are outside the app's scope.
 
+After three sessions of at least a minute, and no sooner than three days after the first start, the home screen may ask for a GitHub star. Nothing is sent unless you click **Star on GitHub**. The button uses GitHub CLI if it is signed in on that computer, and opens the project page otherwise. **Later** waits at least two weeks and for more sessions. **Don’t ask again** is permanent.
+
 ### Access
 
 **Manual** is the default. To allow password sessions on a device you own, choose **Set up unattended access**, enter a unique passphrase of 15–128 characters twice, select the permissions and save. Screen viewing is included. Mouse and keyboard control and file transfers are optional. Password sessions display a visible connection indicator and Disconnect button.

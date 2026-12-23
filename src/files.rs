@@ -1,4 +1,4 @@
-use crate::{net::Event, wire};
+use crate::{net::Event, pace::Pace, wire};
 use anyhow::{Context, Result, ensure};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,11 @@ fn validate(name: &str, size: u64) -> Result<()> {
     Ok(())
 }
 
-pub async fn outgoing(conn: &Connection, path: Option<PathBuf>) -> Result<&'static str> {
+pub async fn outgoing(
+    conn: &Connection,
+    path: Option<PathBuf>,
+    pace: &Pace,
+) -> Result<&'static str> {
     let (mut tx, mut rx) = conn.open_bi().await?;
     let Some(path) = path else {
         wire::send(&mut tx, &Offer::Request).await?;
@@ -84,7 +88,7 @@ pub async fn outgoing(conn: &Connection, path: Option<PathBuf>) -> Result<&'stat
     while remaining > 0 {
         let len = remaining.min(buf.len() as u64) as usize;
         file.read_exact(&mut buf[..len]).await?;
-        tx.write_all(&buf[..len]).await?;
+        pace.write(&mut tx, &buf[..len]).await?;
         remaining -= len as u64;
     }
     tx.finish()?;
@@ -152,10 +156,11 @@ pub async fn transfers(
     conn: &Connection,
     ui: &mpsc::Sender<Event>,
     mut queue: mpsc::Receiver<Option<PathBuf>>,
+    pace: &Pace,
 ) -> Result<()> {
     let send = async {
         while let Some(path) = queue.recv().await {
-            let result = outgoing(conn, path).await;
+            let result = outgoing(conn, path, pace).await;
             ui.send(Event::Notice(report(result))).await?;
         }
         Ok(())

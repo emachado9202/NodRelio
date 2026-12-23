@@ -12,6 +12,7 @@ enum Tab {
     #[default]
     General,
     Access,
+    Sound,
     Permissions,
     Updates,
 }
@@ -22,6 +23,7 @@ pub struct Settings {
     #[cfg(target_os = "linux")]
     launcher_status: Option<bool>,
     pub updates: crate::update_ui::Updates,
+    pub sound: crate::voice_ui::Sound,
     permissions: Permissions,
     form: Option<Form>,
     feedback: String,
@@ -55,6 +57,7 @@ impl Settings {
             for (tab, key) in [
                 (Tab::General, "general"),
                 (Tab::Access, "access"),
+                (Tab::Sound, "sound"),
                 (Tab::Permissions, "permissions"),
                 (Tab::Updates, "updates"),
             ] {
@@ -94,6 +97,12 @@ impl Settings {
                                 ui.selectable_value(&mut lang.0, i, *name);
                             }
                         });
+                }
+                Tab::Sound => {
+                    ui.strong(l.text("voice_calls"));
+                    ui.small(l.text("sound_hint"));
+                    ui.add_space(5.);
+                    self.sound.show(ui, l);
                 }
                 Tab::Updates => self.updates.settings(ui, l),
                 Tab::Permissions => self.permissions.show(ui, l),

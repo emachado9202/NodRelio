@@ -18,6 +18,7 @@ class ScopeTests(unittest.TestCase):
             "assets/NodRelio.desktop": {LINUX},
             "assets/NodRelio.ico": {WINDOWS},
             "assets/NodRelio.icns": MACS,
+            "assets/NodRelio.entitlements": MACS,
             "website/mark.svg": {"website", LINUX},
             "website/package-lock.json": {"website"},
             "docs/home.png": {"website"},

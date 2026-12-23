@@ -1,7 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod access;
 mod address;
+mod audio;
 mod background;
+mod call;
 mod cards;
 mod desktop;
 mod directory;
@@ -12,6 +14,7 @@ mod identity;
 #[cfg(target_os = "linux")]
 mod launcher;
 mod net;
+mod pace;
 mod permissions;
 mod presence;
 mod recent;
@@ -20,6 +23,8 @@ mod tray;
 mod ui;
 mod update;
 mod update_ui;
+mod voice;
+mod voice_ui;
 mod wire;
 
 use eframe::egui;

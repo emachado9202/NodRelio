@@ -1,6 +1,6 @@
 # NodRelio desktop and presence protocols
 
-NodRelio uses an iroh endpoint with a locally persisted secret key when available and ALPN `nodrelio/2` or `nodrelio/1`. Source builds with no service configuration use the N0 preset for discovery and relay connectivity. The address is the 32-byte public key interpreted as an unsigned big-endian integer, left-padded to 78 decimal digits. The UI groups digits in sixes.
+NodRelio uses an iroh endpoint with a locally persisted secret key when available and ALPN `nodrelio/3`, `nodrelio/2` or `nodrelio/1`. Source builds with no service configuration use the N0 preset for discovery and relay connectivity. The address is the 32-byte public key interpreted as an unsigned big-endian integer, left-padded to 78 decimal digits. The UI groups digits in sixes.
 
 ## Addressing in alpha 4
 
@@ -10,7 +10,7 @@ The directory is trusted for initial alias resolution. A full address obtained i
 
 ## Session negotiation
 
-New clients try ALPN `nodrelio/2` first. Version 1 remains manual only. After the initial view request on version 2, the host sends a boolean indicating whether the password option is available. When false, the normal approval flow follows. When true, the viewer has 90 seconds to select Request or Password. A request uses the same manual flow as version 1. An authentication failure closes the connection.
+New clients try ALPN `nodrelio/3`, then `nodrelio/2` and `nodrelio/1`. Version 1 remains manual only. Version 3 uses the version 2 negotiation and adds [voice calls](#voice-calls). After the initial view request on versions 2 and 3, the host sends a boolean indicating whether the password option is available. When false, the normal approval flow follows. When true, the viewer has 90 seconds to select Request or Password. A request uses the same manual flow as version 1. An authentication failure closes the connection.
 
 Password sessions use the opaque-ke library with Ristretto255, TripleDH, SHA-512 and Argon2. Registration occurs locally on the host. The credential identifier is the device public key. The OPAQUE context is a 32-byte TLS exporter value for this connection with label `EXPORTER-NodRelio-OPAQUE-v1` and empty context. Three binary length-prefixed messages carry the credential request, response and finalization. Each message is capped at 1024 bytes. The exchange times out after 20 seconds. The host checks that the active registration still matches before granting its saved permissions.
 
@@ -29,6 +29,14 @@ The host has 90 seconds to approve sharing and choose control and file permissio
 - Host to viewer on the original stream carries length-prefixed JPEG frames. Unchanged frames are suppressed for up to two seconds. Compressed frames are capped at 4 MiB. Decoding enforces dimension and allocation limits.
 - Viewer to host on the original stream carries JSON input events. Coordinates are normalized to the range 0–65535. The host rejects input when control is disabled.
 - Each file offer or request opens a new bidirectional stream if enabled. A request asks the person at the other end to select a file. An offer contains a single file name and byte count. The recipient replies with a boolean after choosing a destination. On acceptance the sender streams the specified bytes and finishes its sending side. The receiver verifies the length and end of stream, publishes a temporary file without replacing an existing path and acknowledges completion.
+
+## Voice calls
+
+Calls exist only inside an approved `nodrelio/3` session. Each side opens one unidirectional stream for call signals after access is granted. Signals are length-prefixed JSON values, `{"Ring":id}`, `{"Accept":id}` and `{"End":id}`, where the caller picks a random 32-bit id. `End` declines, cancels or finishes a call. Signals for another id are ignored, except that a side without that call answers `Ring` or `Accept` with `End` when it cannot take it. If both sides ring at once they are connected with the larger id. Ringing stops after 45 seconds. A new ring within five seconds of a decline is refused.
+
+Speech travels in QUIC datagrams with a four-byte big-endian call id, a four-byte big-endian sequence number and one Opus packet of up to 400 bytes. Every packet holds 40 ms of mono audio at 48 kHz with in-band error correction. The sequence also advances for silent frames, which are not sent. Datagrams are discarded unless the receiver is in that call. The playback buffer starts at 80 ms, grows when packets arrive late and holds at most one second.
+
+Every 500 ms during a call, each side compares the round-trip time and packet loss with recent values. It lowers or raises a shared limit for screen frames and files between 12 kB/s and 4 MB/s, and sets the speech bitrate to 12, 16 or 24 kbps. Lower limits also reduce the size and quality of screen frames. The limit only rises while traffic uses it. There is no limit outside calls. Endpoints use BBR congestion control so that frames already sent do not queue ahead of speech.
 
 The protocol is experimental. Use the same version on both computers. Coordinate incompatible changes by bumping the ALPN version.
 

@@ -25,7 +25,7 @@ NODE_PATH="$PWD/target/icons/node_modules" node scripts/icons.cjs
 
 ## Signing outside GitHub
 
-Sign in to Xcode with Developer ID distribution privileges and install the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`. Supply these variables to the local process through a private environment. Keep credentials in Xcode and the login keychain.
+Sign in to Xcode with Developer ID distribution privileges and install CMake and the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`. Supply these variables to the local process through a private environment. Keep credentials in Xcode and the login keychain.
 
 - `NODRELIO_APPLE_TEAM_ID` selects the signing team. The team's public ID and certificate holder are visible in distributed signatures.
 - `NODRELIO_SERVER` sets the HTTPS origin. Recipients can inspect it in the app.
@@ -33,7 +33,7 @@ Sign in to Xcode with Developer ID distribution privileges and install the Rust 
 
 Configure the GitHub Actions secrets `NODRELIO_APPLE_TEAM_ID` for signature verification, `NODRELIO_SERVER` for Linux and Windows packages, and `NODRELIO_UPDATE_SIGNING_KEY` for update metadata. No Apple private key, Apple password or App Store Connect token belongs in CI.
 
-Build from the exact release commit. Xcode may provision a managed certificate and uploads each app to Apple's notarization service.
+Build from the exact release commit. `assets/NodRelio.entitlements` allows microphone access under the hardened runtime. `verify-macs.sh` fails if the exported app lost it. Xcode may provision a managed certificate and uploads each app to Apple's notarization service.
 
 ```sh
 bash scripts/apple-release.sh submit arm64

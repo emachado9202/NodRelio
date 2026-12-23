@@ -2,12 +2,13 @@
 name = "nodrelio"
 version = "0.1.0-alpha.6"
 edition = "2024"
-description = "Consent-based remote desktop and file transfer"
+description = "Consent-based remote desktop, voice calls and file transfer"
 license = "AGPL-3.0-only"
 
 [dependencies]
 anyhow = "1"
 auto-launch = "0.6.1"
+cpal = "0.18"
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "persistence", "x11", "wayland"] }
 enigo = "0.6.1"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
@@ -15,6 +16,10 @@ iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 iroh-relay = { version = "1.7", default-features = false, features = ["tls-ring"] }
 num-bigint = "0.5"
+# Keep on the version that iroh uses. Only needed to choose the congestion controller.
+noq-proto = { version = "1.7", default-features = false }
+# Bundles libopus and builds it with CMake.
+opus = "0.4"
 opaque-ke = { version = "4.0.1", features = ["argon2", "std"] }
 rand = { version = "0.8", default-features = false, features = ["getrandom"] }
 # Must match the digest version used by opaque-ke, which hashes with sha2::Sha512.
@@ -24,8 +29,11 @@ semver = "1"
 ring = "0.17"
 zeroize = "1"
 rfd = "0.18"
+rtrb = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sonora = "0.3"
+sonora-common-audio = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 xcap = "0.11"
 tempfile = "3"
@@ -38,6 +46,9 @@ flate2 = "1"
 tar = "0.4"
 ksni = "0.3.9"
 x11rb = { version = "0.14", features = ["xtest"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 strip = true

@@ -1,10 +1,17 @@
-use crate::wire;
+use crate::{
+    pace::{Pace, Quality},
+    wire,
+};
 use anyhow::{Context, Result, ensure};
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use image::{ImageReader, codecs::jpeg::JpegEncoder};
 use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
-use std::{io::Cursor, time::Duration};
+use std::{
+    io::Cursor,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    time::Duration,
+};
 use tokio::sync::mpsc;
 #[cfg(any(not(test), target_os = "linux"))]
 use xcap::Monitor;
@@ -38,15 +45,15 @@ pub enum Special {
 }
 
 #[cfg(test)]
-fn capture() -> Result<Vec<u8>> {
-    encode(image::RgbaImage::new(64, 32))
+fn capture(quality: Quality) -> Result<Vec<u8>> {
+    encode(image::RgbaImage::new(64, 32), quality)
 }
 
 #[cfg(not(test))]
 use capture_live as capture;
 
 #[cfg(any(not(test), target_os = "linux"))]
-fn capture_live() -> Result<Vec<u8>> {
+fn capture_live(quality: Quality) -> Result<Vec<u8>> {
     let monitors = Monitor::all()?;
     let screen = monitors
         .iter()
@@ -56,16 +63,20 @@ fn capture_live() -> Result<Vec<u8>> {
     let image = screen
         .capture_image()
         .context("Check screen recording permissions")?;
-    encode(image)
+    encode(image, quality)
 }
 
-fn encode(image: image::RgbaImage) -> Result<Vec<u8>> {
+fn encode(image: image::RgbaImage, quality: Quality) -> Result<Vec<u8>> {
     let mut image = image::DynamicImage::ImageRgba8(image);
-    if image.width() > 1600 || image.height() > 1000 {
-        image = image.resize(1600, 1000, image::imageops::FilterType::Nearest);
+    if image.width() > quality.width || image.height() > quality.height {
+        image = image.resize(
+            quality.width,
+            quality.height,
+            image::imageops::FilterType::Nearest,
+        );
     }
     let mut data = Vec::new();
-    JpegEncoder::new_with_quality(&mut data, 72).encode_image(&image.to_rgb8())?;
+    JpegEncoder::new_with_quality(&mut data, quality.jpeg).encode_image(&image.to_rgb8())?;
     ensure!(data.len() <= MAX_FRAME, "Frame too large");
     Ok(data)
 }
@@ -84,17 +95,22 @@ fn decode(data: Vec<u8>) -> Result<eframe::egui::ColorImage> {
     ))
 }
 
-pub async fn broadcast(mut tx: SendStream) -> Result<()> {
+pub async fn broadcast(mut tx: SendStream, pace: &Pace) -> Result<()> {
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous = Vec::new();
     let mut last_sent = tokio::time::Instant::now();
     loop {
         tick.tick().await;
-        let data = tokio::task::spawn_blocking(capture).await??;
+        let data = tokio::task::spawn_blocking({
+            let quality = pace.quality();
+            move || capture(quality)
+        })
+        .await??;
         // Refresh static desktops occasionally while keeping interactive changes immediate.
-        if data != previous || last_sent.elapsed() >= Duration::from_secs(2) {
-            wire::write(&mut tx, &data).await?;
+        let refresh = Duration::from_secs(if pace.limited() { 10 } else { 2 });
+        if data != previous || last_sent.elapsed() >= refresh {
+            pace.message(&mut tx, &data).await?;
             previous = data;
             last_sent = tokio::time::Instant::now();
         }
@@ -156,8 +172,23 @@ fn apply(device: &mut Enigo, event: Input) -> Result<()> {
     Ok(())
 }
 
+// Remote input cannot answer a call that rings on this computer. Releases still pass so no
+// button stays pressed.
+fn allowed(event: &Input, ringing: bool) -> bool {
+    !ringing || matches!(event, Input::Button { down: false, .. })
+}
+
+#[test]
+fn ringing_blocks_remote_answers() {
+    let button = |down| Input::Button { right: false, down };
+    assert!(allowed(&button(true), false));
+    assert!(!allowed(&button(true), true));
+    assert!(allowed(&button(false), true));
+    assert!(!allowed(&Input::Special(Special::Enter), true));
+}
+
 // Keep native handles on one thread. A disconnected session discards queued input.
-pub async fn control(mut rx: RecvStream, enabled: bool) -> Result<()> {
+pub async fn control(mut rx: RecvStream, enabled: bool, ringing: &AtomicBool) -> Result<()> {
     if !enabled {
         let _: Input = wire::recv(&mut rx).await?;
         anyhow::bail!("Control denied");
@@ -179,7 +210,9 @@ pub async fn control(mut rx: RecvStream, enabled: bool) -> Result<()> {
         result = async {
             loop {
                 let event:Input = wire::recv(&mut rx).await?;
-                input.send(event).await?;
+                if allowed(&event, ringing.load(Relaxed)) {
+                    input.send(event).await?;
+                }
             }
         } => result
     }
@@ -187,7 +220,7 @@ pub async fn control(mut rx: RecvStream, enabled: bool) -> Result<()> {
 
 #[test]
 fn bounded_jpeg_roundtrip() {
-    let data = encode(image::RgbaImage::new(1800, 900)).unwrap();
+    let data = encode(image::RgbaImage::new(1800, 900), crate::pace::FULL).unwrap();
     assert_eq!(decode(data).unwrap().resolution(), [1600, 800]);
     assert!(decode(vec![0; 100]).is_err());
 }
@@ -200,7 +233,7 @@ fn virtual_display() -> Result<()> {
         std::env::var("NODRELIO_TEST_XVFB").as_deref() == Ok("1"),
         "Requires isolated Xvfb"
     );
-    let frame = decode(capture_live()?)?;
+    let frame = decode(capture_live(crate::pace::FULL)?)?;
     assert_eq!(frame.resolution(), [1024, 768]);
     let mut device = Enigo::new(&Settings::default())?;
     apply(&mut device, Input::Move(0, 0))?;

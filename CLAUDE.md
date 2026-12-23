@@ -17,7 +17,7 @@ cargo test --locked view_only_rejects_input          # single test by name subst
 cargo build --release --locked
 ```
 
-Linux needs the system packages listed in README.md under "Build from source".
+CMake is required to build the bundled Opus codec. Linux also needs the system packages listed in README.md under "Build from source".
 
 `server/` is a separate crate with its own lockfile, not a workspace member. Run cargo from inside it:
 
@@ -57,7 +57,9 @@ Default tests use local peers, temporary files and synthetic frames. The `#[igno
 
 **Connection flow in `net.rs`.** `serve` allows one desktop session at a time, while handshakes and presence replies stay responsive in separate bounded `JoinSet`s. `exchange` handles both the host and viewer sides: negotiate, approve or authenticate, then run `desktop` streaming alongside `files::transfers`. Session-wide cancellation comes from the `select!` in `session`.
 
-**Protocol.** Viewers try ALPN `nodrelio/2` (adds OPAQUE password access), then fall back to `nodrelio/1` (manual approval only). Availability checks use a separate `nodrelio/presence/1` connection. `wire.rs` implements the length-prefixed framing. The 8-digit verification code and the OPAQUE context are both derived from the connection's TLS exporter. The full specification is in `docs/protocol.md`. Update it with any protocol change, and bump the ALPN version for incompatible ones.
+**Protocol.** Viewers try ALPN `nodrelio/3` (adds voice calls), then `nodrelio/2` (adds OPAQUE password access), then `nodrelio/1` (manual approval only). Availability checks use a separate `nodrelio/presence/1` connection. `wire.rs` implements the length-prefixed framing. The 8-digit verification code and the OPAQUE context are both derived from the connection's TLS exporter. The full specification is in `docs/protocol.md`. Update it with any protocol change, and bump the ALPN version for incompatible ones.
+
+**Voice calls** run inside a `nodrelio/3` session. `call.rs` holds the signaling state machine and owns the audio line, so ending the call or the session drops it and releases the microphone. `voice.rs` is the audio thread: echo cancellation, Opus and the adaptive playback buffer. `audio.rs` wraps the devices. `pace.rs` limits video and file traffic during a call, so new bulk traffic in a session must go through `Pace`.
 
 **Addressing.** A device's identity is its public key, shown as a 78-digit decimal (`address.rs`). The 12-digit number is only a directory alias (`directory.rs`), never a credential. Recent devices store the key, not the number.
 
@@ -69,9 +71,10 @@ Default tests use local peers, temporary files and synthetic frames. The `#[igno
 
 - Manual approval is the default, and corrupt access settings fall back to it. Nothing is captured before approval.
 - The host enforces permissions itself: it rejects input when control is off, regardless of what the viewer sends.
+- A microphone opens only after its owner calls or accepts, and remote input is ignored while a call rings on the host.
 - Presence connections never prompt, enter the desktop handshake or create a recent entry.
 - Received files never replace an existing path, and remote folders are never enumerated.
-- `desktop::capture` is replaced by a synthetic frame under `cfg(test)`. Keep default tests away from the real display and input.
+- `desktop::capture` is replaced by a synthetic frame under `cfg(test)`. Keep default tests away from the real display and input. `audio.rs` does the same for sound devices.
 
 ## Build-time configuration
 

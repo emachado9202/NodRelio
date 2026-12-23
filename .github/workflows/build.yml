@@ -61,7 +61,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libxtst-dev libxdo-dev xvfb xauth desktop-file-utils
+          sudo apt-get install -y pkg-config cmake libasound2-dev libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libxtst-dev libxdo-dev xvfb xauth desktop-file-utils
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt

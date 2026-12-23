@@ -3,7 +3,7 @@
 [![Build and test](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml/badge.svg)](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml)
 [![License AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
-NodRelio is a Rust desktop app for helping someone at another computer. Share the main display, grant mouse and keyboard control, or exchange individual files. Manual approval is the default. Device owners can also enable password access. There is no account or built-in session time limit.
+NodRelio is a Rust desktop app for helping someone at another computer. Share the main display, grant mouse and keyboard control, talk over a voice call, or exchange individual files. Manual approval is the default. Device owners can also enable password access. There is no account or built-in session time limit.
 
 **Alpha software.** Use it on test machines with people you trust. Anyone with remote control can operate your applications, including file dialogs. Read the [security notes](SECURITY.md) before connecting.
 
@@ -47,6 +47,14 @@ Alpha builds can receive newer prereleases and stable versions. Stable builds ig
 
 With file transfers enabled, either person can use **Send file** or **Request file**. The sender chooses a file and the recipient chooses a folder. Requests never enumerate remote folders. Transfers are limited to 4 GiB per file. Existing files are preserved. Choose a simple name with letters, digits, spaces, dots, underscores, hyphens or parentheses.
 
+## Voice calls
+
+During a session, either person can press **Call**. The other computer plays a ringtone, brings NodRelio to the front and shows **Accept** and **Decline**. An unanswered call stops after 45 seconds. During the call you can mute your microphone, choose a different microphone or speaker under **Sound**, and hang up without ending the session. Set your usual devices in **Settings → Sound**.
+
+Your microphone turns on only after you accept a call, or after the other person answers yours. Calls end with the session. They need a version with voice calls on both computers. With an older version the session works as before and the button is hidden.
+
+Speech uses about 25 to 45 kbps in each direction while someone talks and almost nothing during silence. On a slow connection, NodRelio lowers the screen quality and slows file transfers during a call to keep speech clear. Echo and noise reduction are always on. Headphones still give the best result. macOS asks for microphone permission on the first call.
+
 ## Settings
 
 ### General
@@ -82,17 +90,17 @@ Keep the device identity file private. If it is unavailable or another instance 
 
 NodRelio uses iroh to establish encrypted QUIC sessions. It can route through a relay and upgrade to a direct connection when possible. Availability and performance depend on the relay, the network and the devices. See the [protocol](docs/protocol.md) and [server setup](server/README.md).
 
-This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, audio and resumable transfers are outside this alpha.
+This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, sharing the computer’s sound and resumable transfers are outside this alpha.
 
 ## Build from source
 
-Install stable Rust and the native build tools for your OS. Use Xcode Command Line Tools on macOS or Visual Studio Build Tools with Desktop development with C++ on Windows.
+Install stable Rust, CMake and the native build tools for your OS. Use Xcode Command Line Tools and `brew install cmake` on macOS, or Visual Studio Build Tools with Desktop development with C++ on Windows. CMake builds the bundled Opus audio codec.
 
 On Ubuntu 24.04 install the build dependencies first.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libxtst-dev libxdo-dev
+sudo apt-get install -y build-essential pkg-config cmake libasound2-dev libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libxtst-dev libxdo-dev
 ```
 
 ```sh

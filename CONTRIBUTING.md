@@ -22,6 +22,8 @@ The default tests use local peers, temporary files and synthetic frames. They do
 cargo test --locked discover_by_number -- --ignored
 ```
 
+Linux CI also runs a separate opt-in capture and input test inside a disposable Xvfb display. Keep this test isolated from personal desktops.
+
 For a manual test, use two machines you control. Decline a session, verify the default view-only behavior, then grant control and type into a scratch document. Test both directions of a file transfer, reject an offer, try a duplicate name and interrupt a transfer. Confirm that disconnecting stops screen delivery and control. Include the OS, display scaling and session type in the report.
 
 ## Localization

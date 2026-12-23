@@ -6,7 +6,7 @@ use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use std::{io::Cursor, time::Duration};
 use tokio::sync::mpsc;
-#[cfg(not(test))]
+#[cfg(any(not(test), target_os = "linux"))]
 use xcap::Monitor;
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -43,7 +43,10 @@ fn capture() -> Result<Vec<u8>> {
 }
 
 #[cfg(not(test))]
-fn capture() -> Result<Vec<u8>> {
+use capture_live as capture;
+
+#[cfg(any(not(test), target_os = "linux"))]
+fn capture_live() -> Result<Vec<u8>> {
     let monitors = Monitor::all()?;
     let screen = monitors
         .iter()
@@ -84,10 +87,17 @@ fn decode(data: Vec<u8>) -> Result<eframe::egui::ColorImage> {
 pub async fn broadcast(mut tx: SendStream) -> Result<()> {
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut previous = Vec::new();
+    let mut last_sent = tokio::time::Instant::now();
     loop {
         tick.tick().await;
         let data = tokio::task::spawn_blocking(capture).await??;
-        wire::write(&mut tx, &data).await?;
+        // Refresh static desktops occasionally while keeping interactive changes immediate.
+        if data != previous || last_sent.elapsed() >= Duration::from_secs(2) {
+            wire::write(&mut tx, &data).await?;
+            previous = data;
+            last_sent = tokio::time::Instant::now();
+        }
     }
 }
 
@@ -180,4 +190,24 @@ fn bounded_jpeg_roundtrip() {
     let data = encode(image::RgbaImage::new(1800, 900)).unwrap();
     assert_eq!(decode(data).unwrap().size, [1600, 800]);
     assert!(decode(vec![0; 100]).is_err());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "only for an isolated Xvfb display"]
+fn virtual_display() -> Result<()> {
+    ensure!(
+        std::env::var("NODRELIO_TEST_XVFB").as_deref() == Ok("1"),
+        "Requires isolated Xvfb"
+    );
+    let frame = decode(capture_live()?)?;
+    assert_eq!(frame.size, [1024, 768]);
+    let mut device = Enigo::new(&Settings::default())?;
+    apply(&mut device, Input::Move(0, 0))?;
+    assert_eq!(device.location()?, (0, 0));
+    apply(&mut device, Input::Move(u16::MAX, u16::MAX))?;
+    assert_eq!(device.location()?, (1023, 767));
+    apply(&mut device, Input::Text("Test".into()))?;
+    apply(&mut device, Input::Special(Special::Backspace))?;
+    Ok(())
 }

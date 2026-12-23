@@ -12,7 +12,7 @@ The host has 90 seconds to approve sharing and choose control and file permissio
 
 ## Data streams
 
-- Host to viewer on the original stream carries length-prefixed JPEG frames. Compressed frames are capped at 4 MiB. Decoding enforces dimension and allocation limits.
+- Host to viewer on the original stream carries length-prefixed JPEG frames. Unchanged frames are suppressed for up to two seconds. Compressed frames are capped at 4 MiB. Decoding enforces dimension and allocation limits.
 - Viewer to host on the original stream carries JSON input events. Coordinates are normalized to the range 0–65535. The host rejects input when control is disabled.
 - Each file offer or request opens a new bidirectional stream if enabled. A request asks the person at the other end to select a file. An offer contains a single file name and byte count. The recipient replies with a boolean after choosing a destination. On acceptance the sender streams the specified bytes and finishes its sending side. The receiver verifies the length and end of stream, publishes a temporary file without replacing an existing path and acknowledges completion.
 

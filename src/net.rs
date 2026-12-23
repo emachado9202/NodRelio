@@ -221,7 +221,12 @@ mod tests {
         let (_h, _v, a, b) = timeout(Duration::from_secs(12), peers()).await??;
         let mut host = start(a, true);
         let mut viewer = start(b, false);
-        let Event::Verify { stop, .. } = next(&mut host).await else {
+        let Event::Verify {
+            stop,
+            approve: _approval,
+            ..
+        } = next(&mut host).await
+        else {
             panic!()
         };
         let Event::Verify { stop: _hold, .. } = next(&mut viewer).await else {
@@ -320,6 +325,34 @@ mod tests {
             assert_eq!(std::fs::read(dst.path().join(name))?, bytes);
         }
         let _ = stop.send(());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refused_and_duplicate_files_preserve_destination() -> Result<()> {
+        let (_h, _v, host, viewer) = timeout(Duration::from_secs(12), peers()).await??;
+        let (ui, mut events) = mpsc::channel(8);
+        let (_keep, requests) = mpsc::channel(1);
+        let server = tokio::spawn(async move { files::transfers(&host, &ui, requests).await });
+        let src = tempfile::tempdir()?;
+        let dst = tempfile::tempdir()?;
+        let path = src.path().join("report.txt");
+        let existing = dst.path().join("report.txt");
+        std::fs::write(&path, "new data")?;
+        std::fs::write(&existing, "original")?;
+        for folder in [None, Some(dst.path().to_path_buf())] {
+            let peer = viewer.clone();
+            let file = path.clone();
+            let send = tokio::spawn(async move { files::outgoing(&peer, Some(file)).await });
+            let Event::Offer { reply, .. } = next(&mut events).await else {
+                panic!()
+            };
+            reply.send(folder).unwrap();
+            assert!(timeout(Duration::from_secs(5), send).await??.is_err());
+            assert!(matches!(next(&mut events).await, Event::Notice(_)));
+            assert_eq!(std::fs::read_to_string(&existing)?, "original");
+        }
+        server.abort();
         Ok(())
     }
 

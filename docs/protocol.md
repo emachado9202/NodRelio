@@ -36,7 +36,7 @@ Calls exist only inside an approved `nodrelio/3` session. Each side opens one un
 
 Speech travels in QUIC datagrams with a four-byte big-endian call id, a four-byte big-endian sequence number and one Opus packet of up to 400 bytes. Every packet holds 40 ms of mono audio at 48 kHz with in-band error correction. The sequence also advances for silent frames, which are not sent. Datagrams are discarded unless the receiver is in that call. The playback buffer starts at 80 ms, grows when packets arrive late and holds at most one second.
 
-Every 500 ms during a call, each side compares the round-trip time and packet loss with recent values. It lowers or raises a shared limit for screen frames and files between 12 kB/s and 4 MB/s, and sets the speech bitrate to 12, 16 or 24 kbps. Lower limits also reduce the size and quality of screen frames. There is no limit outside calls.
+Every 500 ms during a call, each side compares the round-trip time and packet loss with recent values. It lowers or raises a shared limit for screen frames and files between 12 kB/s and 4 MB/s, and sets the speech bitrate to 12, 16 or 24 kbps. Lower limits also reduce the size and quality of screen frames. The limit only rises while traffic uses it. There is no limit outside calls. Endpoints use BBR congestion control so that frames already sent do not queue ahead of speech.
 
 The protocol is experimental. Use the same version on both computers. Coordinate incompatible changes by bumping the ALPN version.
 

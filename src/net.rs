@@ -9,9 +9,17 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use eframe::egui::ColorImage;
-use iroh::{Endpoint, EndpointId, Watcher, endpoint::Connection};
+use iroh::{
+    Endpoint, EndpointId, Watcher,
+    endpoint::{Connection, QuicTransportConfig},
+};
+use noq_proto::congestion::Bbr3Config;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
@@ -67,6 +75,14 @@ pub enum Event {
     End(String),
 }
 
+// The default controller fills every queue on the way before it slows down. A frame sent just
+// before a call then delays speech by many seconds on a slow link. BBR keeps queues short.
+fn transport() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
+        .build()
+}
+
 pub async fn run(
     ui: Ui,
     dials: mpsc::Receiver<Target>,
@@ -75,7 +91,7 @@ pub async fn run(
 ) -> Result<()> {
     let identity = crate::identity::Identity::local();
     let network = Network::configured().context("Invalid NodRelio server configuration")?;
-    let mut builder = network.builder().alpns(vec![
+    let mut builder = network.builder().transport_config(transport()).alpns(vec![
         CALL_ALPN.to_vec(),
         AUTH_ALPN.to_vec(),
         ALPN.to_vec(),
@@ -318,7 +334,7 @@ async fn exchange(
     let ringing = AtomicBool::new(false);
     let (voice, calls) = if conn.alpn() == CALL_ALPN {
         let (commands, requests) = mpsc::channel(4);
-        let shared = std::sync::Arc::new(crate::voice::Shared::default());
+        let shared = Arc::new(crate::voice::Shared::default());
         let voice = call::Voice {
             commands,
             shared: shared.clone(),
@@ -382,9 +398,13 @@ mod tests {
     async fn peers_with(alpn: &[u8]) -> Result<(Endpoint, Endpoint, Connection, Connection)> {
         let host = Endpoint::builder(presets::Minimal)
             .alpns(vec![alpn.to_vec()])
+            .transport_config(transport())
             .bind()
             .await?;
-        let viewer = Endpoint::bind(presets::Minimal).await?;
+        let viewer = Endpoint::builder(presets::Minimal)
+            .transport_config(transport())
+            .bind()
+            .await?;
         let (incoming, outgoing) = tokio::join!(
             async { host.accept().await.unwrap().await },
             viewer.connect(host.addr(), alpn)

@@ -3402,6 +3402,7 @@ dependencies = [
  "iroh-relay",
  "ksni",
  "libc",
+ "noq-proto",
  "num-bigint",
  "opaque-ke",
  "opus",

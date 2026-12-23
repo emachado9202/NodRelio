@@ -182,7 +182,7 @@ pub async fn run(
         let mut phone = Phone::default();
         let mut line: Option<(Line, Packets)> = None;
         let mut since = Instant::now();
-        let mut governor = Governor::new(0, 0);
+        let mut governor = Governor::new(0, 0, 0);
         let mut check = interval(Duration::from_millis(500));
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -212,7 +212,7 @@ pub async fn run(
                     let rtt = conn.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt());
                     if let Some(rtt) = rtt {
                         let stats = conn.stats();
-                        governor.update(rtt, stats.sent_packets, stats.lost_packets);
+                        governor.update(rtt, stats.sent_packets, stats.lost_packets, stats.udp_tx.bytes);
                         pace.set(Some(governor.rate()));
                         shared.bitrate.store(governor.bitrate(), Relaxed);
                         shared.loss.store(governor.loss_percent(), Relaxed);
@@ -233,7 +233,11 @@ pub async fn run(
                     State::Talking(call) => {
                         shared.muted.store(false, Relaxed);
                         let stats = conn.stats();
-                        governor = Governor::new(stats.sent_packets, stats.lost_packets);
+                        governor = Governor::new(
+                            stats.sent_packets,
+                            stats.lost_packets,
+                            stats.udp_tx.bytes,
+                        );
                         Some(Mode::Talk {
                             call,
                             conn: conn.clone(),

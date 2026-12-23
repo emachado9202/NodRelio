@@ -101,24 +101,28 @@ pub struct Governor {
     samples: u32,
     sent: u64,
     lost: u64,
+    bytes: u64,
     loss: f64,
 }
 
 impl Governor {
-    pub fn new(sent: u64, lost: u64) -> Self {
+    pub fn new(sent: u64, lost: u64, bytes: u64) -> Self {
         Self {
-            rate: 60_000.,
+            rate: 48_000.,
             best: Duration::MAX,
             recent: Duration::MAX,
             samples: 0,
             sent,
             lost,
+            bytes,
             loss: 0.,
         }
     }
 
     /// Call twice per second with connection totals.
-    pub fn update(&mut self, rtt: Duration, sent: u64, lost: u64) {
+    pub fn update(&mut self, rtt: Duration, sent: u64, lost: u64, bytes: u64) {
+        let used = bytes.saturating_sub(self.bytes) as f64 * 2.;
+        self.bytes = bytes;
         let packets = sent.saturating_sub(self.sent);
         if packets >= 10 {
             let now = lost.saturating_sub(self.lost) as f64 / packets as f64;
@@ -136,7 +140,12 @@ impl Governor {
             self.samples = 0;
         }
         let busy = rtt > self.best.mul_f64(1.5) + Duration::from_millis(40);
-        self.rate *= if busy || self.loss > 0.08 { 0.7 } else { 1.12 };
+        if busy || self.loss > 0.08 {
+            self.rate *= 0.7;
+        } else if used > self.rate * 0.7 {
+            // Only traffic that really went out proves that the connection can take more.
+            self.rate *= 1.12;
+        }
         self.rate = self.rate.clamp(FLOOR, CEILING);
     }
 
@@ -159,34 +168,38 @@ impl Governor {
 
 #[test]
 fn governor_backs_off_and_recovers() {
-    let ms = Duration::from_millis;
-    let mut g = Governor::new(0, 0);
-    for _ in 0..8 {
-        g.update(ms(50), 0, 0);
+    // Each tick sends everything the limit allows, up to the capacity of the link.
+    fn run(g: &mut Governor, ticks: u32, rtt: u64, capacity: u64, lost: u64) {
+        for _ in 0..ticks {
+            let bytes = g.bytes + g.rate().min(capacity) / 2;
+            g.update(
+                Duration::from_millis(rtt),
+                g.sent + 100,
+                g.lost + lost,
+                bytes,
+            );
+        }
     }
+    let fast = u64::MAX;
+    let mut g = Governor::new(0, 0, 0);
+    run(&mut g, 12, 50, fast, 0);
     assert!(g.rate() > 100_000);
     assert_eq!(g.bitrate(), 24_000);
-    for _ in 0..12 {
-        g.update(ms(600), 0, 0);
-    }
+    run(&mut g, 14, 600, fast, 0);
     assert_eq!(g.rate(), FLOOR as u64);
     assert_eq!(g.bitrate(), 12_000);
-    for _ in 0..40 {
-        g.update(ms(60), 0, 0);
-    }
+    run(&mut g, 40, 60, fast, 0);
     assert!(g.rate() > 500_000);
     // A slower path becomes the new normal instead of looking congested forever.
-    for _ in 0..200 {
-        g.update(ms(300), 0, 0);
-    }
+    run(&mut g, 200, 300, fast, 0);
     assert!(g.rate() > 500_000);
-    let (mut sent, mut lost) = (0, 0);
-    for _ in 0..12 {
-        sent += 100;
-        lost += 20;
-        g.update(ms(300), sent, lost);
-    }
+    run(&mut g, 12, 300, fast, 20);
     assert!((15..=20).contains(&g.loss_percent()));
+
+    // Without queues to reveal it, the traffic itself shows the capacity.
+    let mut g = Governor::new(0, 0, 0);
+    run(&mut g, 100, 50, 30_000, 0);
+    assert!((30_000..=50_000).contains(&g.rate()), "{}", g.rate());
 }
 
 #[tokio::test(start_paused = true)]

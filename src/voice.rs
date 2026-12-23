@@ -162,6 +162,10 @@ struct Listen {
     window: usize,
     shallowest: usize,
     spare: usize,
+    // Packets of delay to restore after a pause. Late packets raise it and calm lowers it.
+    target: usize,
+    // Frames in a row without a packet.
+    missing: usize,
 }
 
 impl Listen {
@@ -175,6 +179,8 @@ impl Listen {
             window: 0,
             shallowest: MAX_DEPTH,
             spare: 0,
+            target: START,
+            missing: 0,
         })
     }
 
@@ -187,11 +193,15 @@ impl Listen {
                     return;
                 }
                 self.next = Some(seq);
+                self.target = (self.target + -gap as usize).min(MAX_REWIND as usize);
             } else if gap > MAX_DEPTH as i64 {
                 self.packets.clear();
                 self.next = None;
                 self.played = None;
                 self.waited = 0;
+            } else if gap > self.target as i64 && self.missing > 2 && self.packets.is_empty() {
+                // Speech resumes after a pause, so extra delay can go without cutting a word.
+                self.next = Some(seq - self.target as u32);
             }
         }
         self.packets.insert(seq, payload.to_vec());
@@ -228,6 +238,7 @@ impl Listen {
         if self.window == 125 {
             // Five seconds without using the extra packets means the delay can shrink.
             self.spare = self.shallowest.saturating_sub(1);
+            self.target = START + (self.target - START) / 2;
             self.window = 0;
             self.shallowest = MAX_DEPTH;
         }
@@ -243,6 +254,11 @@ impl Listen {
 
     fn step(&mut self, seq: u32, out: &mut [f32; FRAME]) {
         let after = seq.wrapping_add(1);
+        self.missing = if self.packets.contains_key(&seq) {
+            0
+        } else {
+            self.missing + 1
+        };
         if let Some(payload) = self.packets.remove(&seq) {
             self.decode(&payload, false, out);
             self.played = Some(seq);
@@ -593,6 +609,42 @@ mod tests {
             pull(&mut listen);
         }
         assert!(listen.packets.len() < 8, "{}", listen.packets.len());
+    }
+
+    #[test]
+    fn delay_recovers_in_a_conversation_with_pauses() {
+        let mut listen = Listen::new().unwrap();
+        let packets = frames(1_000);
+        // Two seconds of speech, then one second of silence that sends nothing.
+        let spoken = |seq: usize| seq % 75 < 50;
+        let lag = |listen: &Listen, seq: usize| seq as i64 - i64::from(listen.next.unwrap());
+        for (seq, data) in &packets[..40] {
+            listen.insert(*seq, data);
+            pull(&mut listen);
+        }
+        for _ in 0..12 {
+            pull(&mut listen);
+        }
+        for (seq, data) in &packets[40..50] {
+            listen.insert(*seq, data);
+        }
+        assert!(lag(&listen, 49) >= 9);
+        let mut skipped = 0;
+        for (seq, data) in &packets[50..] {
+            let before = listen.next.unwrap();
+            if spoken(*seq as usize) {
+                listen.insert(*seq, data);
+            }
+            let jump = before..listen.next.unwrap();
+            skipped += jump.filter(|n| spoken(*n as usize)).count();
+            pull(&mut listen);
+        }
+        assert_eq!(skipped, 0);
+        assert!(
+            lag(&listen, 999) <= START as i64 + 1,
+            "{}",
+            lag(&listen, 999)
+        );
     }
 
     #[test]

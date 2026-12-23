@@ -692,7 +692,7 @@ mod tests {
         let Event::Frame(frame) = next(&mut viewer).await else {
             panic!()
         };
-        assert_eq!(frame.size, [64, 32]);
+        assert_eq!(frame.resolution(), [64, 32]);
         let src = tempfile::tempdir()?;
         let dst = tempfile::tempdir()?;
         let bytes = vec![73; 160_000];

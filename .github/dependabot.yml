@@ -6,6 +6,10 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 1
+    ignore:
+      # opaque-ke 4 requires digest 0.10. Upgrade both together.
+      - dependency-name: "sha2"
+        versions: [">=0.11"]
     groups:
       desktop-dependencies:
         applies-to: version-updates

@@ -61,7 +61,7 @@ pub fn device(
     enabled: bool,
 ) -> Option<Action> {
     let (r, response) = ui.allocate_exact_size(vec2(width, 128.), Sense::click());
-    let id = ui.id().with(item.id);
+    let id = ui.scope_id().with(item.id);
     let (key, color) = if !enabled {
         ("paused", Color32::LIGHT_GRAY)
     } else {
@@ -193,13 +193,13 @@ fn card_and_controls_have_separate_click_targets() {
     };
     let run = |events| {
         let mut action = None;
-        let _ = ctx.run(
+        let output = ctx.run_ui(
             RawInput {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+            |ui| {
+                CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
                     action = device(
                         ui,
                         &entry,
@@ -211,6 +211,7 @@ fn card_and_controls_have_separate_click_targets() {
                 });
             },
         );
+        output.drop_without_applying_deltas();
         action
     };
     let click = |pos| {

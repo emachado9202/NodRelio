@@ -188,7 +188,7 @@ pub async fn control(mut rx: RecvStream, enabled: bool) -> Result<()> {
 #[test]
 fn bounded_jpeg_roundtrip() {
     let data = encode(image::RgbaImage::new(1800, 900)).unwrap();
-    assert_eq!(decode(data).unwrap().size, [1600, 800]);
+    assert_eq!(decode(data).unwrap().resolution(), [1600, 800]);
     assert!(decode(vec![0; 100]).is_err());
 }
 
@@ -201,7 +201,7 @@ fn virtual_display() -> Result<()> {
         "Requires isolated Xvfb"
     );
     let frame = decode(capture_live()?)?;
-    assert_eq!(frame.size, [1024, 768]);
+    assert_eq!(frame.resolution(), [1024, 768]);
     let mut device = Enigo::new(&Settings::default())?;
     apply(&mut device, Input::Move(0, 0))?;
     assert_eq!(device.location()?, (0, 0));

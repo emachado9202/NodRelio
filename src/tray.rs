@@ -106,10 +106,10 @@ mod platform {
                 data,
             }]
         }
-        fn activate(&mut self, _: i32, _: i32) {
+        fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
             self.0.send(Action::Show);
         }
-        fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
+        fn tray_unavailable(&self, _: ksni::Error) -> bool {
             self.0.send(Action::Lost);
             false
         }
@@ -119,7 +119,7 @@ mod platform {
                 .map(|(key, action)| {
                     ksni::menu::StandardItem {
                         label: self.1.text(key).into(),
-                        activate: Box::new(move |item: &mut Self| item.0.send(action)),
+                        activate: Box::new(move |item: &mut Self, _| item.0.send(action)),
                         ..Default::default()
                     }
                     .into()

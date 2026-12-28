@@ -35,6 +35,22 @@ relay.example.org {
 }
 ```
 
+### Direct connections
+
+Two computers behind home routers can only leave the relay once they know their public addresses. The service answers that question over UDP. Without it, sessions between different networks usually stay on the relay and share its rate limit.
+
+```sh
+export DISCOVERY_BIND=0.0.0.0:7842
+export DISCOVERY_CERT=/path/to/relay.example.org.crt
+export DISCOVERY_KEY=/path/to/relay.example.org.key
+```
+
+- Clients always use UDP port 7842 on the host of `NODRELIO_SERVER`. Open it in every firewall. This is the only port of the service that must be public.
+- The hostname must resolve to this server. An HTTP proxy or CDN in front of it, such as a proxied Cloudflare record, does not forward UDP.
+- Use a publicly trusted certificate for that hostname, such as the one that Caddy manages. The service account needs read access to both files. They are read again every hour to follow renewals.
+- Publish an AAAA record only if UDP also works over IPv6. Clients wait up to three seconds at startup for each address family that does not answer.
+- The service starts without discovery when `DISCOVERY_BIND` is unset. Clients then keep using the relay.
+
 Test GET /healthz, then run the following from the desktop project root against your own service. These tests force relay routing and register temporary device keys. All screen and file data is synthetic.
 
 ```sh

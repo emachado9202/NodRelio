@@ -4,6 +4,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMode, RelayProtocolVersion, RelayUrl,
     endpoint::{Builder, presets},
 };
+use iroh_relay::RelayQuicConfig;
 use reqwest::{Client, Url};
 use std::time::Duration;
 
@@ -72,7 +73,10 @@ impl Network {
     }
     pub fn builder(&self) -> Builder {
         if let Some(service) = &self.0 {
-            let config = RelayConfig::new(service.relay.clone(), None);
+            // The relay host also tells each computer its public address over UDP. Without that a
+            // session between two home networks could never leave the relay.
+            let discovery = Some(RelayQuicConfig::default());
+            let config = RelayConfig::new(service.relay.clone(), discovery);
             Endpoint::builder(presets::Minimal)
                 .relay_mode(RelayMode::Custom(config.into()))
                 .min_relay_protocol_version(RelayProtocolVersion::V3)

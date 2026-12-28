@@ -4,7 +4,7 @@ NodRelio uses an iroh endpoint with a locally persisted secret key when availabl
 
 ## Addressing in alpha 4
 
-With a configured HTTPS origin, the client uses the Minimal preset, one custom relay, and relay protocol v3. It does not publish its relay address to the public discovery service. The authenticated relay handshake identifies the public key before the directory allocates a random 12-digit alias. A lookup maps the alias to the key. The client supplies that key and the configured relay to iroh for both presence and desktop sessions. Direct IP transports remain enabled. A full address skips the directory lookup. Recent sessions retain the authenticated key.
+With a configured HTTPS origin, the client uses the Minimal preset, one custom relay, and relay protocol v3. It does not publish its relay address to the public discovery service. The authenticated relay handshake identifies the public key before the directory allocates a random 12-digit alias. A lookup maps the alias to the key. The client supplies that key and the configured relay to iroh for both presence and desktop sessions. Direct IP transports remain enabled. The client asks the relay host for its own public address with iroh QUIC address discovery on UDP port 7842. Both sides exchange their addresses over the relayed connection and move the session to a direct path when their routers allow it. Otherwise it stays on the relay. A full address skips the directory lookup. Recent sessions retain the authenticated key.
 
 The directory is trusted for initial alias resolution. A full address obtained independently can pin the intended key. Always compare the verification code during manual approval. See the [server documentation](../server/README.md) for lookup and retention behavior.
 

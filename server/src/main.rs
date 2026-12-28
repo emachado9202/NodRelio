@@ -1,5 +1,5 @@
 //! Serve behind a TLS proxy, on private interfaces only.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Router,
     extract::{DefaultBodyLimit, State},
@@ -10,14 +10,21 @@ use iroh_base::EndpointId;
 use iroh_relay::{
     http::ProtocolVersion,
     server::{
-        Access, AccessControl, ClientRateLimit, ClientRequest, ConnectionId, RelayConfig,
-        RelayUrls, Server, ServerConfig,
+        Access, AccessControl, ClientRateLimit, ClientRequest, ConnectionId, QuicConfig,
+        RelayConfig, RelayUrls, Server, ServerConfig,
     },
+    tls::default_provider,
 };
 use rusqlite::{Connection, OptionalExtension};
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
+};
 use std::{
     env,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -163,6 +170,63 @@ async fn lookup(State(db): State<Shared>, body: String) -> Result<String, Status
     .map_err(|_| error)?
 }
 
+/// Reads the certificate again from time to time, because the proxy that owns it renews it while
+/// this service runs.
+#[derive(Debug)]
+struct Certificate {
+    cert: PathBuf,
+    key: PathBuf,
+    current: Mutex<(Instant, Arc<CertifiedKey>)>,
+}
+
+impl Certificate {
+    const REFRESH: Duration = Duration::from_secs(3600);
+
+    fn open(cert: PathBuf, key: PathBuf) -> Result<Self> {
+        let current = Mutex::new((Instant::now(), Arc::new(Self::read(&cert, &key)?)));
+        Ok(Self { cert, key, current })
+    }
+
+    fn read(cert: &Path, key: &Path) -> Result<CertifiedKey> {
+        let chain = CertificateDer::pem_file_iter(cert)
+            .and_then(Iterator::collect)
+            .with_context(|| format!("Could not read {}", cert.display()))?;
+        let secret = PrivateKeyDer::from_pem_file(key)
+            .with_context(|| format!("Could not read {}", key.display()))?;
+        Ok(CertifiedKey::from_der(chain, secret, &default_provider())?)
+    }
+
+    fn get(&self, refresh: Duration) -> Option<Arc<CertifiedKey>> {
+        let mut current = self.current.lock().ok()?;
+        if current.0.elapsed() >= refresh {
+            current.0 = Instant::now();
+            match Self::read(&self.cert, &self.key) {
+                Ok(new) => current.1 = Arc::new(new),
+                Err(e) => eprintln!("Keeping the previous certificate: {e:#}"),
+            }
+        }
+        Some(current.1.clone())
+    }
+}
+
+impl ResolvesServerCert for Certificate {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.get(Self::REFRESH)
+    }
+}
+
+/// Tells computers which public address they have, so that a session can leave the relay. It
+/// answers over UDP and needs the certificate of the public hostname.
+fn discovery(bind: SocketAddr, cert: PathBuf, key: PathBuf) -> Result<QuicConfig> {
+    let tls = rustls::ServerConfig::builder_with_provider(default_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Certificate::open(cert, key)?));
+    let mut config = QuicConfig::new(bind);
+    config.server_config = Some(tls);
+    Ok(config)
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let ip: IpAddr = env::var("BIND_IP")
@@ -186,6 +250,11 @@ async fn main() -> Result<()> {
         connections: AtomicUsize::new(0),
     });
     config.relay = Some(relay);
+    if let Ok(bind) = env::var("DISCOVERY_BIND") {
+        let path = |name| env::var(name).with_context(|| format!("Set {name}"));
+        let (cert, key) = (path("DISCOVERY_CERT")?, path("DISCOVERY_KEY")?);
+        config.quic = Some(discovery(bind.parse()?, cert.into(), key.into())?);
+    }
     let mut server = Server::spawn(config).await?;
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -220,6 +289,58 @@ mod tests {
         assert_eq!(d.lookup(&a)?, Some(n));
         assert!(d.register(&"c".repeat(64)).is_err());
         assert_eq!(d.lookup("not a number")?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn computers_learn_their_address() -> Result<()> {
+        use iroh::{
+            Endpoint, RelayConfig as Relay, RelayMode, endpoint::presets, tls::CaTlsConfig,
+        };
+        let dir = tempfile::tempdir()?;
+        let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+        let made = rcgen::generate_simple_self_signed(["localhost".into()])?;
+        std::fs::write(&cert, made.cert.pem())?;
+        std::fs::write(&key, made.signing_key.serialize_pem())?;
+        let local: SocketAddr = "127.0.0.1:0".parse()?;
+        let mut config = ServerConfig::default();
+        config.relay = Some(RelayConfig::new(local));
+        config.quic = Some(discovery(local, cert.clone(), key.clone())?);
+        let server = Server::spawn(config).await?;
+        let url = format!("http://localhost:{}", server.http_addr().unwrap().port());
+        for enabled in [true, false] {
+            let port = server.quic_addr().unwrap().port();
+            let quic = enabled.then(|| iroh_relay::RelayQuicConfig::new(port));
+            let ep = Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Custom(Relay::new(url.parse()?, quic).into()))
+                .ca_tls_config(CaTlsConfig::custom_roots([made.cert.der().clone()]))
+                .bind()
+                .await?;
+            // Seen from this server, the endpoint has a loopback address. It never lists one itself.
+            let found =
+                tokio::time::timeout(Duration::from_secs(if enabled { 10 } else { 2 }), async {
+                    while !ep.addr().ip_addrs().any(|addr| addr.ip().is_loopback()) {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .is_ok();
+            assert_eq!(found, enabled);
+            ep.close().await;
+        }
+
+        let served = Certificate::open(cert.clone(), key.clone())?;
+        let first = served.get(Duration::ZERO).unwrap().cert.clone();
+        std::fs::write(&cert, "renewal in progress")?;
+        assert_eq!(served.get(Duration::ZERO).unwrap().cert, first);
+        let renewed = rcgen::generate_simple_self_signed(["localhost".into()])?;
+        std::fs::write(&cert, renewed.cert.pem())?;
+        assert_eq!(served.get(Duration::ZERO).unwrap().cert, first);
+        std::fs::write(&key, renewed.signing_key.serialize_pem())?;
+        assert_eq!(
+            served.get(Duration::ZERO).unwrap().cert[0],
+            *renewed.cert.der()
+        );
         Ok(())
     }
 }

@@ -26,8 +26,8 @@ The host has 90 seconds to approve sharing and choose control and file permissio
 
 ## Data streams
 
-- Host to viewer on the original stream carries length-prefixed JPEG frames. Unchanged frames are suppressed for up to two seconds. Compressed frames are capped at 4 MiB. Decoding enforces dimension and allocation limits.
-- Viewer to host on the original stream carries JSON input events. Coordinates are normalized to the range 0–65535. The host rejects input when control is disabled.
+- Host to viewer on the original stream carries length-prefixed JPEG frames. Unchanged frames are suppressed for up to two seconds. The host captures the next frame only after the connection has taken the previous one, so frames do not queue on a slow path. Outside calls it lowers the size and quality of frames that take over 200 ms to send, raises them again below 60 ms, and sends a sharper copy once the screen is still. Frames have priority over files. Compressed frames are capped at 4 MiB. Decoding enforces dimension and allocation limits.
+- Viewer to host on the original stream carries JSON input events. Coordinates are normalized to the range 0–65535. Either side may skip a pointer position that is directly followed by a newer one. The host rejects input when control is disabled.
 - Each file offer or request opens a new bidirectional stream if enabled. A request asks the person at the other end to select a file. An offer contains a single file name and byte count. The recipient replies with a boolean after choosing a destination. On acceptance the sender streams the specified bytes and finishes its sending side. The receiver verifies the length and end of stream, publishes a temporary file without replacing an existing path and acknowledges completion.
 
 ## Voice calls
@@ -36,7 +36,7 @@ Calls exist only inside an approved `nodrelio/3` session. Each side opens one un
 
 Speech travels in QUIC datagrams with a four-byte big-endian call id, a four-byte big-endian sequence number and one Opus packet of up to 400 bytes. Every packet holds 40 ms of mono audio at 48 kHz with in-band error correction. The sequence also advances for silent frames, which are not sent. Datagrams are discarded unless the receiver is in that call. The playback buffer starts at 80 ms, grows when packets arrive late and holds at most one second.
 
-Every 500 ms during a call, each side compares the round-trip time and packet loss with recent values. It lowers or raises a shared limit for screen frames and files between 12 kB/s and 4 MB/s, and sets the speech bitrate to 12, 16 or 24 kbps. Lower limits also reduce the size and quality of screen frames. The limit only rises while traffic uses it. There is no limit outside calls. Endpoints use BBR congestion control so that frames already sent do not queue ahead of speech.
+Every 500 ms during a call, each side compares the round-trip time and packet loss with recent values. It lowers or raises a shared limit for screen frames and files between 12 kB/s and 4 MB/s, and sets the speech bitrate to 12, 16 or 24 kbps. Lower limits also reduce the size and quality of screen frames. The limit only rises while traffic uses it. There is no rate limit outside calls. Endpoints use BBR congestion control so that frames already sent do not queue ahead of speech.
 
 The protocol is experimental. Use the same version on both computers. Coordinate incompatible changes by bumping the ALPN version.
 

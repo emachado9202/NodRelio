@@ -90,7 +90,7 @@ Official builds since alpha 4 use a dedicated directory and relay. The directory
 
 Keep the device identity file private. If it is unavailable or another instance holds it, the app shows a temporary address. If the directory is slow or unavailable, the full address remains available.
 
-NodRelio uses iroh to establish encrypted QUIC sessions. It can route through a relay and upgrade to a direct connection when possible. Availability and performance depend on the relay, the network and the devices. See the [protocol](docs/protocol.md) and [server setup](server/README.md).
+NodRelio uses iroh to establish encrypted QUIC sessions. It can route through a relay and upgrade to a direct connection when possible. Direct connections between different networks need alpha 8 or later on both computers. The session bar shows **Direct** or **Relayed** and the response time. Availability and performance depend on the relay, the network and the devices. See the [protocol](docs/protocol.md) and [server setup](server/README.md).
 
 This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, sharing the computer’s sound and resumable transfers are outside this alpha.
 

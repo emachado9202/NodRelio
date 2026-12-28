@@ -11,8 +11,15 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"] }
 iroh-base = "1.7"
 rand = "0.10"
+# Must match the version used by iroh-relay, which takes its ServerConfig.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+rcgen = "0.14"
+tempfile = "3"
 
 [profile.release]
 strip = true

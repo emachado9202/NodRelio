@@ -6,7 +6,7 @@ use crate::{
     desktop::{Input, Special},
     directory::Target,
     i18n::{LANGUAGES, Language},
-    net::{self, Access, Event},
+    net::{self, Access, Event, Link},
     presence,
     recent::History,
     settings::Settings,
@@ -20,7 +20,7 @@ use std::{
     sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const INK: Color32 = Color32::from_rgb(25, 40, 62);
 const MUTED: Color32 = Color32::from_rgb(79, 98, 119);
@@ -49,6 +49,7 @@ struct Session {
     buttons: [bool; 2],
     typing: bool,
     voice: Option<Voice>,
+    link: Option<watch::Receiver<Option<Link>>>,
     call: Status,
     call_start: Option<Instant>,
     show_devices: bool,
@@ -274,6 +275,7 @@ impl App {
                     input,
                     queue,
                     voice,
+                    link,
                 } => {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     if !s.host {
@@ -283,6 +285,7 @@ impl App {
                     s.input = Some(input);
                     s.queue = Some(queue);
                     s.voice = voice;
+                    s.link = Some(link);
                     s.since = Some(Instant::now());
                 }
                 Event::Call(status) => {
@@ -684,6 +687,18 @@ impl App {
                     "view_only"
                 }),
             );
+            if let Some(link) = s.link.as_ref().and_then(|link| *link.borrow()) {
+                let (color, name, hint) = if link.relay {
+                    (RED, "relayed", "relayed_hint")
+                } else {
+                    (GREEN, "connected_directly", "connected_directly_hint")
+                };
+                ui.colored_label(
+                    color,
+                    format!("{} · {} ms", l.text(name), link.rtt.as_millis()),
+                )
+                .on_hover_text(l.text(hint));
+            }
             if s.access.files {
                 let send = ui.button(l.text("send")).clicked();
                 let ask = ui.button(l.text("request")).clicked();

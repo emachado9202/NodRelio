@@ -1,5 +1,6 @@
 //! Leaves room for speech. While a call is active, screen frames and files share a rate that
-//! follows the delay of the connection. Without a call nothing is limited.
+//! follows the delay of the connection. Without a call there is no rate limit, but screen frames
+//! still wait for the connection and `Ladder` shrinks them when it is slow.
 use anyhow::Result;
 use iroh::endpoint::SendStream;
 use std::{
@@ -28,6 +29,65 @@ pub const FULL: Quality = Quality {
     height: 1000,
     jpeg: 72,
 };
+const MEDIUM: Quality = Quality {
+    width: 1280,
+    height: 800,
+    jpeg: 55,
+};
+const LOW: Quality = Quality {
+    width: 960,
+    height: 600,
+    jpeg: 40,
+};
+const STEPS: [Quality; 3] = [FULL, MEDIUM, LOW];
+
+/// Picks a frame size that the connection can send quickly, so that the picture stays close to
+/// what happens on the shared computer.
+#[derive(Default)]
+pub struct Ladder(usize);
+
+impl Ladder {
+    const SLOW: Duration = Duration::from_millis(200);
+    // The next size up takes about three times as long.
+    const FAST: Duration = Duration::from_millis(60);
+
+    pub fn quality(&self) -> Quality {
+        STEPS[self.0]
+    }
+
+    /// One step sharper, for a screen that stopped changing.
+    pub fn sharper(&self) -> Quality {
+        STEPS[self.0.saturating_sub(1)]
+    }
+
+    /// `moving` is false for the sharper copy of a still screen, which may take longer.
+    pub fn sent(&mut self, spent: Duration, moving: bool) {
+        if spent < Self::FAST {
+            self.0 = self.0.saturating_sub(1);
+        } else if spent > Self::SLOW && moving {
+            self.0 = (self.0 + 1).min(STEPS.len() - 1);
+        }
+    }
+}
+
+#[test]
+fn ladder_follows_the_connection() {
+    let mut ladder = Ladder::default();
+    let ms = Duration::from_millis;
+    ladder.sent(ms(300), true);
+    assert_eq!(ladder.quality(), MEDIUM);
+    assert_eq!(ladder.sharper(), FULL);
+    ladder.sent(ms(300), false);
+    ladder.sent(ms(120), true);
+    assert_eq!(ladder.quality(), MEDIUM);
+    ladder.sent(ms(900), true);
+    ladder.sent(ms(900), true);
+    assert_eq!(ladder.quality(), LOW);
+    ladder.sent(ms(10), true);
+    ladder.sent(ms(10), true);
+    ladder.sent(ms(10), true);
+    assert_eq!(ladder.quality(), FULL);
+}
 
 #[derive(Default)]
 pub struct Pace {
@@ -47,16 +107,8 @@ impl Pace {
 
     pub fn quality(&self) -> Quality {
         match self.rate.load(Relaxed) {
-            1..=50_000 => Quality {
-                width: 960,
-                height: 600,
-                jpeg: 40,
-            },
-            50_001..=250_000 => Quality {
-                width: 1280,
-                height: 800,
-                jpeg: 55,
-            },
+            1..=50_000 => LOW,
+            50_001..=250_000 => MEDIUM,
             _ => FULL,
         }
     }

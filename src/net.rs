@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 
@@ -37,6 +37,13 @@ type Ui = mpsc::Sender<Event>;
 pub struct Access {
     pub control: bool,
     pub files: bool,
+}
+
+/// How the session currently reaches the other computer.
+#[derive(Clone, Copy)]
+pub struct Link {
+    pub relay: bool,
+    pub rtt: Duration,
 }
 
 pub enum Event {
@@ -62,6 +69,7 @@ pub enum Event {
         input: mpsc::Sender<Input>,
         queue: mpsc::Sender<Option<PathBuf>>,
         voice: Option<call::Voice>,
+        link: watch::Receiver<Option<Link>>,
     },
     Call(call::Status),
     Frame(ColorImage),
@@ -328,8 +336,9 @@ async fn exchange(
         let access = timeout(wait, wire::recv::<Access>(&mut rx)).await??;
         (tx, rx, access)
     };
-    let (input, mut commands) = mpsc::channel::<Input>(128);
+    let (input, mut commands) = mpsc::channel::<Input>(1024);
     let (queue, pending) = mpsc::channel(1);
+    let (report, link) = watch::channel(None);
     let pace = Pace::default();
     let ringing = AtomicBool::new(false);
     let (voice, calls) = if conn.alpn() == CALL_ALPN {
@@ -349,19 +358,22 @@ async fn exchange(
         input,
         queue,
         voice,
+        link,
     })
     .await?;
     let desktop = async {
         if host {
             tokio::select! {
-                result = desktop::broadcast(tx, &pace) => result,
+                result = desktop::broadcast(tx, conn, &pace) => result,
                 result = desktop::control(rx, access.control, &ringing) => result,
             }
         } else {
             let send = async {
                 while let Some(event) = commands.recv().await {
                     ensure!(access.control, "Control disabled");
-                    wire::send(&mut tx, &event).await?;
+                    for event in desktop::latest(event, &mut commands).into_iter().flatten() {
+                        wire::send(&mut tx, &event).await?;
+                    }
                 }
                 Ok(())
             };
@@ -369,6 +381,16 @@ async fn exchange(
                 result = desktop::display(rx,ui) => result,
                 result = send => result,
             }
+        }
+    };
+    let links = async {
+        loop {
+            let link = conn.paths().iter().find(|p| p.is_selected()).map(|p| Link {
+                relay: p.is_relay(),
+                rtt: p.rtt(),
+            });
+            report.send_replace(link);
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     };
     let calls = async {
@@ -383,6 +405,7 @@ async fn exchange(
         result = desktop => result,
         result = files::transfers(conn, ui, pending, &pace), if access.files => result,
         result = calls => result,
+        () = links => Ok(()),
     }
 }
 

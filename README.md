@@ -115,6 +115,14 @@ cargo run --release --locked
 
 For development without configuration, the app uses the public iroh test network with full addresses only. To use your own server, set `NODRELIO_SERVER` to its HTTPS origin on both devices at launch or build time. The runtime value takes precedence. Builds using different networks may not reach each other. Official release builds receive the origin from a GitHub Actions secret during packaging. The destination is visible to users of those binaries. Never embed credentials in this value.
 
+## Code signing policy
+
+Mac packages are signed with Developer ID and notarized. Windows packages are not signed yet. The [code signing policy](docs/code-signing.md) lists who approves releases and what gets signed.
+
+## Privacy
+
+NodRelio has no accounts, analytics or telemetry. It contacts the NodRelio address service while it is open, checks saved devices, and looks for updates on GitHub. The [privacy policy](PRIVACY.md) explains what each one can see and how to turn them off.
+
 ## Contributing and license
 
 The interface and project documentation are in English. See [the contribution guide](CONTRIBUTING.md) for testing, localization and pull requests. NodRelio is licensed under the [GNU Affero General Public License version 3 only](LICENSE).

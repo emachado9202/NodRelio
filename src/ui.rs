@@ -6,7 +6,7 @@ use crate::{
     desktop::{Input, Special},
     directory::Target,
     i18n::{LANGUAGES, Language},
-    net::{self, Access, Event, Link},
+    net::{self, Access, Event, Link, Mode},
     presence,
     recent::History,
     settings::Settings,
@@ -33,6 +33,8 @@ const FIELD_BORDER: Color32 = Color32::from_rgb(118, 131, 153);
 #[derive(Default)]
 struct Session {
     host: bool,
+    project: Option<crate::terminal::Project>,
+    terminal: Option<crate::terminal_ui::View>,
     code: String,
     checked: bool,
     choose: Option<oneshot::Sender<Option<Secret>>>,
@@ -74,7 +76,8 @@ pub struct App {
     connecting: bool,
     notice: String,
     events: mpsc::Receiver<Event>,
-    dial: mpsc::Sender<Target>,
+    mode: Mode,
+    dial: mpsc::Sender<(Target, Mode)>,
     session: Session,
     star: Star,
 }
@@ -193,6 +196,7 @@ impl App {
             connecting: false,
             notice: String::new(),
             events,
+            mode: Mode::Desktop,
             dial,
             session: Session::default(),
             star: Star::load(cc.storage),
@@ -243,6 +247,7 @@ impl App {
                     self.background.show(ctx);
                 }
                 Event::Verify {
+                    project,
                     code,
                     approve,
                     stop,
@@ -256,6 +261,7 @@ impl App {
                     self.settings = false;
                     self.editing = None;
                     *s = Session {
+                        project,
                         host: approve.is_some(),
                         code,
                         approve,
@@ -267,6 +273,28 @@ impl App {
                         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(
                             WindowLevel::AlwaysOnTop,
                         ));
+                    }
+                }
+                Event::Terminal {
+                    remote,
+                    info,
+                    input,
+                } => {
+                    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+                    if !s.host {
+                        self.history.remember(remote);
+                    }
+                    s.since = Some(Instant::now());
+                    s.terminal = Some(crate::terminal_ui::View::new(info, input));
+                }
+                Event::TerminalOutput(data) => {
+                    if let Some(term) = &mut s.terminal {
+                        term.output(&data);
+                    }
+                }
+                Event::TerminalSize(rows, cols) => {
+                    if let Some(term) = &mut s.terminal {
+                        term.resize(rows, cols);
                     }
                 }
                 Event::Active {
@@ -358,7 +386,26 @@ impl App {
     fn home(&mut self, ui: &mut Ui) {
         let l = self.language;
         card(ui, |ui| {
-            title(ui, l.text("share"), l.text("share_hint"));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(l.text("share")).strong().size(22.));
+                if self.persistent {
+                    let project = self.gate.project();
+                    let label = match project {
+                        Some((p, auto)) => format!(
+                            "{} · {} · {}",
+                            p.agent.name(),
+                            p.folder.file_name().unwrap_or_default().to_string_lossy(),
+                            l.text(if auto { "unattended" } else { "manual" })
+                        ),
+                        None => l.text("terminal_shortcut").to_owned(),
+                    };
+                    if ui.link(label).clicked() {
+                        self.preferences.open_project();
+                        self.settings = true;
+                    }
+                }
+            });
+            ui.colored_label(MUTED, l.text("share_hint"));
             let addr = self
                 .number
                 .clone()
@@ -404,7 +451,21 @@ impl App {
         });
         ui.add_space(8.);
         card(ui, |ui| {
-            title(ui, l.text("connect_title"), l.text("connect_hint"));
+            ui.label(RichText::new(l.text("connect_title")).strong().size(22.));
+            ui.add_enabled_ui(!self.connecting, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.mode, Mode::Desktop, l.text("viewing"));
+                    ui.selectable_value(&mut self.mode, Mode::Terminal, l.text("terminal"));
+                });
+            });
+            ui.colored_label(
+                MUTED,
+                l.text(if self.mode == Mode::Terminal {
+                    "terminal_hint"
+                } else {
+                    "connect_hint"
+                }),
+            );
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 145.).max(120.);
                 let input = field(
@@ -444,7 +505,8 @@ impl App {
             self.notice = self.language.text("self").into();
             return;
         }
-        if self.id.is_some() && !self.connecting && self.dial.try_send(target).is_ok() {
+        if self.id.is_some() && !self.connecting && self.dial.try_send((target, self.mode)).is_ok()
+        {
             if let Target::Key(id) = target {
                 self.target = address::format(id);
             }
@@ -462,6 +524,9 @@ impl App {
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.label(RichText::new(l.text("recent")).size(21.).strong());
+            if !items.is_empty() && self.mode == Mode::Terminal {
+                ui.colored_label(BLUE, l.text("terminal"));
+            }
             if !items.is_empty() && self.auto_check {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     refresh = ui
@@ -530,7 +595,7 @@ impl App {
             && !self.connecting
             && !self.background.hidden
             && self.session.stop.is_none()
-            && self.session.input.is_none()
+            && self.session.since.is_none()
         {
             self.history
                 .ordered()
@@ -582,7 +647,11 @@ impl App {
     fn verify(&mut self, ui: &mut Ui) {
         let l = self.language;
         let s = &mut self.session;
+        let terminal = s.project.is_some() || (!s.host && self.mode == Mode::Terminal);
         card(ui, |ui| {
+            if terminal {
+                ui.colored_label(BLUE, l.text("terminal"));
+            }
             if s.choose.is_some() {
                 title(ui, l.text("choose_method"), l.text("choose_hint"));
                 let mut manual = ui.button(l.text("request_access")).clicked();
@@ -629,7 +698,13 @@ impl App {
             }
             title(
                 ui,
-                l.text(if s.host { "incoming" } else { "pending" }),
+                l.text(if s.project.is_some() {
+                    "terminal_incoming"
+                } else if s.host {
+                    "incoming"
+                } else {
+                    "pending"
+                }),
                 l.text("verify"),
             );
             ui.label(
@@ -640,9 +715,15 @@ impl App {
                     .color(BLUE),
             );
             if s.host {
-                ui.colored_label(RED, l.text("warning"));
-                ui.checkbox(&mut s.access.control, l.text("control"));
-                ui.checkbox(&mut s.access.files, l.text("files"));
+                if let Some(p) = &s.project {
+                    ui.strong(p.agent.name());
+                    ui.monospace(p.folder.display().to_string());
+                    ui.colored_label(RED, l.text("terminal_warning"));
+                } else {
+                    ui.colored_label(RED, l.text("warning"));
+                    ui.checkbox(&mut s.access.control, l.text("control"));
+                    ui.checkbox(&mut s.access.files, l.text("files"));
+                }
                 ui.separator();
                 ui.checkbox(&mut s.checked, l.text("checked"));
             }
@@ -650,7 +731,15 @@ impl App {
                 if s.host
                     && ui
                         .add_enabled_ui(s.checked && s.approve.is_some(), |ui| {
-                            action(ui, l.text("accept"), GREEN)
+                            action(
+                                ui,
+                                l.text(if terminal {
+                                    "terminal_accept"
+                                } else {
+                                    "accept"
+                                }),
+                                GREEN,
+                            )
                         })
                         .inner
                         .clicked()
@@ -666,6 +755,23 @@ impl App {
                 }
             });
         });
+    }
+
+    fn terminal(&mut self, ui: &mut Ui) {
+        let s = &mut self.session;
+        let l = self.language;
+        ui.horizontal_wrapped(|ui| {
+            if action(ui, l.text("stop"), RED).clicked() {
+                s.disconnect();
+            }
+            ui.strong(l.text(if s.host { "terminal_host" } else { "terminal" }));
+            if s.direct {
+                ui.colored_label(RED, l.text("password_session"));
+            }
+        });
+        if let Some(term) = &mut s.terminal {
+            term.show(ui, l);
+        }
     }
 
     fn active(&mut self, ui: &mut Ui) {
@@ -832,7 +938,7 @@ impl eframe::App for App {
         }
         self.preferences.updates.poll(
             ctx,
-            !self.connecting && self.session.stop.is_none() && self.session.input.is_none(),
+            !self.connecting && self.session.stop.is_none() && self.session.since.is_none(),
         );
         if self.background.quitting {
             self.session.disconnect();
@@ -858,7 +964,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.key_pressed(Key::F12)) {
             self.session.disconnect();
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.session.input.is_some() {
+        ctx.request_repaint_after(Duration::from_millis(if self.session.since.is_some() {
             32
         } else {
             150
@@ -874,6 +980,10 @@ impl eframe::App for App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(18))
             .show(ui, |ui| {
+                if self.session.terminal.is_some() {
+                    self.terminal(ui);
+                    return;
+                }
                 if self.session.input.is_some() {
                     self.active(ui);
                     return;

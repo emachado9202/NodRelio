@@ -1,6 +1,6 @@
 //! An opt-in local password record. OPAQUE proves knowledge of the password
 //! without transmitting it. Its context binds each proof to one QUIC connection.
-use crate::{net::Access, wire};
+use crate::{net::Access, terminal::Project, wire};
 use anyhow::{Context, Result, ensure};
 use iroh::{
     EndpointId,
@@ -39,8 +39,22 @@ struct Record {
     access: Access,
 }
 
+#[derive(Serialize, Deserialize)]
+struct ProjectGrant {
+    id: EndpointId,
+    project: Project,
+    // A replacement password must never inherit unattended terminal access.
+    registration: Option<[u8; 32]>,
+}
+
+fn registration_id(record: &Record) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(record.registration.serialize()).into()
+}
+
 #[derive(Default)]
 struct State {
+    project: Option<ProjectGrant>,
     path: Option<PathBuf>,
     id: Option<EndpointId>,
     record: Option<Arc<Record>>,
@@ -51,27 +65,88 @@ struct State {
 #[derive(Clone, Default)]
 pub struct Gate(Arc<Mutex<State>>);
 
+fn read_private<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T> {
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() < 16 * 1024,
+        "Invalid access settings"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            meta.permissions().mode() & 0o077 == 0,
+            "Access settings must be private"
+        );
+    }
+    Ok(serde_json::from_slice(&Zeroizing::new(fs::read(path)?))?)
+}
+
+fn save_private(path: &std::path::Path, value: &impl Serialize) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    file.write_all(&Zeroizing::new(serde_json::to_vec(value)?))?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
 impl Gate {
+    pub fn project(&self) -> Option<(Project, bool)> {
+        let state = self.0.lock().unwrap();
+        let grant = state.project.as_ref()?;
+        let automatic = grant.registration.is_some()
+            && grant.registration == state.record.as_deref().map(registration_id);
+        Some((grant.project.clone(), automatic))
+    }
+
+    pub fn set_project(&self, project: Option<Project>, automatic: bool) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let id = state
+            .id
+            .context("A persistent device identity is required")?;
+        let path = state
+            .path
+            .as_ref()
+            .unwrap()
+            .with_file_name("project-v1.json");
+        if let Some(project) = project {
+            project.validate()?;
+            let registration = if automatic {
+                Some(registration_id(
+                    state.record.as_deref().context("Set a password first")?,
+                ))
+            } else {
+                None
+            };
+            let grant = ProjectGrant {
+                id,
+                project,
+                registration,
+            };
+            save_private(&path, &grant)?;
+            state.project = Some(grant);
+        } else {
+            if path.try_exists()? {
+                fs::remove_file(path)?;
+            }
+            state.project = None;
+        }
+        Ok(())
+    }
+
     pub fn load(&self, dir: &std::path::Path, id: EndpointId) -> Result<()> {
         let path = dir.join("access-v1.json");
         let mut state = self.0.lock().unwrap();
         state.path = Some(path.clone());
         state.id = Some(id);
+        let project_path = dir.join("project-v1.json");
+        if project_path.try_exists()? {
+            let grant: ProjectGrant = read_private(&project_path)?;
+            ensure!(grant.id == id, "Project belongs to a different identity");
+            state.project = Some(grant);
+        }
         if path.try_exists()? {
-            let meta = path.symlink_metadata()?;
-            ensure!(
-                meta.is_file() && meta.len() < 16 * 1024,
-                "Invalid access settings"
-            );
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                ensure!(
-                    meta.permissions().mode() & 0o077 == 0,
-                    "Access settings must be private"
-                );
-            }
-            let record: Record = serde_json::from_slice(&Zeroizing::new(fs::read(path)?))?;
+            let record: Record = read_private(&path)?;
             ensure!(
                 record.id == id,
                 "Access record belongs to a different identity"
@@ -124,10 +199,7 @@ impl Gate {
         };
         let mut state = self.0.lock().unwrap();
         let path = state.path.as_ref().context("No access settings location")?;
-        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-        file.write_all(&Zeroizing::new(serde_json::to_vec(&record)?))?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
+        save_private(path, &record)?;
         state.record = Some(Arc::new(record));
         state.retry = None;
         state.failures = 0;

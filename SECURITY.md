@@ -38,6 +38,12 @@ The host stores an OPAQUE setup and registration record, its device ID and grant
 
 Closing the window ends the current session. With tray mode enabled the app keeps accepting new requests. Use Quit NodRelio to go offline. Turn off automatic startup before moving or uninstalling the app. The login entry does not grant administrative privileges or bypass the lock screen.
 
+## Project access
+
+Project sharing starts disabled and requires a persistent identity. NodRelio saves the agent choice, executable path, project directory and optional password registration identifier in `project-v1.json` beside the identity key. Disable sharing in **Settings → Project** to remove the grant. Password access for the desktop alone does not authorize a terminal session.
+
+Treat terminal access as access to the local user account. The selected folder sets the working directory. NodRelio does not sandbox the agent. Someone operating the agent may approve commands, read secrets, modify files outside the project, use connected tools or incur provider charges. Choose a trusted project and executable. For stronger isolation use a separate OS account or VM with access only to the files and credentials you intend to share. Disconnect stops the agent. Completed changes and separately launched processes can persist.
+
 ## Software updates
 
 Official desktop builds check the public GitHub Pages feed over HTTPS. Requests can reveal your IP address, app version and timing to GitHub. The client sends no NodRelio address or password to the feed. You can disable automatic checks under Settings → Updates. The app waits for explicit confirmation before downloading and again before installation.

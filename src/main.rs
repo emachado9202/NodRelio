@@ -20,6 +20,8 @@ mod presence;
 mod recent;
 mod settings;
 mod star;
+mod terminal;
+mod terminal_ui;
 mod tray;
 mod ui;
 mod update;

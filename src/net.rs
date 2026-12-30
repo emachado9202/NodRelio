@@ -5,7 +5,7 @@ use crate::{
     directory::{Network, Target},
     files,
     pace::Pace,
-    presence, wire,
+    presence, terminal, wire,
 };
 use anyhow::{Context, Result, ensure};
 use eframe::egui::ColorImage;
@@ -46,7 +46,21 @@ pub struct Link {
     pub rtt: Duration,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Desktop,
+    Terminal,
+}
+
 pub enum Event {
+    Terminal {
+        remote: EndpointId,
+        info: terminal::Info,
+        input: Option<mpsc::Sender<terminal::Input>>,
+    },
+    TerminalOutput(Vec<u8>),
+    TerminalSize(u16, u16),
     Ready(EndpointId, bool),
     Online(bool),
     Number(String),
@@ -59,6 +73,7 @@ pub enum Event {
         stop: oneshot::Sender<()>,
     },
     Verify {
+        project: Option<terminal::Project>,
         code: String,
         approve: Option<oneshot::Sender<Access>>,
         stop: oneshot::Sender<()>,
@@ -93,13 +108,14 @@ fn transport() -> QuicTransportConfig {
 
 pub async fn run(
     ui: Ui,
-    dials: mpsc::Receiver<Target>,
+    dials: mpsc::Receiver<(Target, Mode)>,
     worker: presence::Worker,
     gate: Gate,
 ) -> Result<()> {
     let identity = crate::identity::Identity::local();
     let network = Network::configured().context("Invalid NodRelio server configuration")?;
     let mut builder = network.builder().transport_config(transport()).alpns(vec![
+        terminal::ALPN.to_vec(),
         CALL_ALPN.to_vec(),
         AUTH_ALPN.to_vec(),
         ALPN.to_vec(),
@@ -154,11 +170,11 @@ async fn watch_network(ep: &Endpoint, ui: &Ui, network: &Network) -> Result<()> 
 async fn serve(
     ep: &Endpoint,
     ui: &Ui,
-    mut dials: mpsc::Receiver<Target>,
+    mut dials: mpsc::Receiver<(Target, Mode)>,
     gate: &Gate,
     network: &Network,
 ) -> Result<()> {
-    // Handshakes and presence replies must stay responsive during the single desktop session.
+    // Handshakes and presence replies must stay responsive during the single interactive session.
     const MAX_PENDING: usize = 16;
     let mut accepts = tokio::task::JoinSet::new();
     let mut replies = tokio::task::JoinSet::new();
@@ -166,7 +182,7 @@ async fn serve(
     loop {
         tokio::select! {
             _ = ui.closed() => return Ok(()),
-            Some(target) = dials.recv(), if active.is_empty() => {
+            Some((target,mode)) = dials.recv(), if active.is_empty() => {
                 let ep = ep.clone();
                 let ui = ui.clone();
                 let policy=gate.clone();
@@ -181,6 +197,9 @@ async fn serve(
                     if peer==ep.id() {return "Use the address of a different computer.".into()}
                     let peer=routes.route(peer);
                     let attempt = timeout(Duration::from_secs(25), async {
+                        if mode == Mode::Terminal {
+                            return ep.connect(peer, terminal::ALPN).await;
+                        }
                         for alpn in [CALL_ALPN, AUTH_ALPN] {
                             if let Ok(c) = ep.connect(peer.clone(), alpn).await {
                                 return Ok(c);
@@ -189,6 +208,9 @@ async fn serve(
                         ep.connect(peer, ALPN).await
                     }).await;
                     let Ok(Ok(c)) = attempt else {
+                        if mode == Mode::Terminal {
+                            return "Could not reach Project terminal. Check the address and update NodRelio on both computers.".into();
+                        }
                         return "Could not reach this address. Check the number and try again.".into();
                     };
                     connected(c, false, ui,policy).await
@@ -210,7 +232,7 @@ async fn serve(
                     presence::ALPN if replies.len() < MAX_PENDING => {
                         replies.spawn(timeout(Duration::from_secs(4), presence::reply(c, busy)));
                     }
-                    ALPN | AUTH_ALPN | CALL_ALPN if !busy => {
+                    ALPN | AUTH_ALPN | CALL_ALPN | terminal::ALPN if !busy => {
                         active.spawn(connected(c, true, ui.clone(), gate.clone()));
                     }
                     _ => c.close(1u32.into(), b"busy"),
@@ -266,17 +288,31 @@ async fn exchange(
     let code = verification(conn)?;
     let wait = Duration::from_secs(90);
     let modern = conn.alpn() != ALPN;
+    let terminal = conn.alpn() == terminal::ALPN;
+    let request = if terminal { "terminal" } else { "view" };
     let (mut tx, rx, access) = if host {
         let (mut tx, mut rx) = timeout(Duration::from_secs(6), async {
             let (tx, mut rx) = conn.accept_bi().await?;
             ensure!(
-                wire::recv::<String>(&mut rx).await? == "view",
+                wire::recv::<String>(&mut rx).await? == request,
                 "Invalid request"
             );
             Ok::<_, anyhow::Error>((tx, rx))
         })
         .await??;
-        let offer = modern && gate.permissions().is_some();
+        let project = if terminal {
+            let Some(grant) = gate.project() else {
+                terminal::unavailable(&mut tx).await?;
+                return Ok(());
+            };
+            Some(grant)
+        } else {
+            None
+        };
+        let offer = match &project {
+            Some((_, automatic)) => *automatic,
+            None => modern && gate.permissions().is_some(),
+        };
         if modern {
             wire::send(&mut tx, &offer).await?;
         }
@@ -289,6 +325,7 @@ async fn exchange(
             Method::Request => {
                 let (approve, answer) = oneshot::channel();
                 ui.send(Event::Verify {
+                    project: project.as_ref().map(|(p, _)| p.clone()),
                     code,
                     approve: Some(approve),
                     stop,
@@ -303,13 +340,25 @@ async fn exchange(
                 grant
             }
         };
+        if let Some(grant) = project {
+            ensure!(
+                gate.project().as_ref() == Some(&grant),
+                "Project authorization changed"
+            );
+            return terminal::host(grant.0, tx, rx, ui, conn.remote_id()).await;
+        }
         wire::send(&mut tx, &access).await?;
         (tx, rx, access)
     } else {
         let (mut tx, mut rx) = conn.open_bi().await?;
-        wire::send(&mut tx, &"view").await?;
-        let offer =
-            modern && timeout(Duration::from_secs(8), wire::recv::<bool>(&mut rx)).await??;
+        wire::send(&mut tx, &request).await?;
+        let offer = if terminal {
+            timeout(Duration::from_secs(8), wire::recv::<Option<bool>>(&mut rx))
+                .await??
+                .context("Project terminal is off. Set it up in Settings → Project on the other computer.")?
+        } else {
+            modern && timeout(Duration::from_secs(8), wire::recv::<bool>(&mut rx)).await??
+        };
         if offer {
             let (choose, answer) = oneshot::channel();
             ui.send(Event::Choose { code, choose, stop }).await?;
@@ -327,11 +376,15 @@ async fn exchange(
             }
         } else {
             ui.send(Event::Verify {
+                project: None,
                 code,
                 approve: None,
                 stop,
             })
             .await?;
+        }
+        if terminal {
+            return terminal::viewer(tx, rx, ui, conn.remote_id()).await;
         }
         let access = timeout(wait, wire::recv::<Access>(&mut rx)).await??;
         (tx, rx, access)
@@ -451,6 +504,143 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn disabled_terminal_never_prompts_or_falls_back() -> Result<()> {
+        let (_a, _b, host, viewer) = peers_with(terminal::ALPN).await?;
+        let mut events = start(host, true);
+        let (ui, mut incoming) = mpsc::channel(8);
+        let error = timeout(
+            Duration::from_secs(5),
+            session(&viewer, false, &ui, &Gate::default()),
+        )
+        .await?
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("Project terminal is off"),
+            "{error}"
+        );
+        assert!(incoming.try_recv().is_err());
+        assert!(events.recv().await.is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_manual_password_and_revocation() -> Result<()> {
+        use terminal::Input;
+        for (automatic, revoke) in [(false, false), (false, true), (true, false)] {
+            let (a, _b, host, viewer) = peers_with(terminal::ALPN).await?;
+            let dir = tempfile::tempdir()?;
+            let project = terminal::test_project(dir.path())?;
+            let pid = project.folder.join("agent.pid");
+            let password = "local terminal test only";
+            let gate = Gate::default();
+            gate.load(dir.path(), a.id())?;
+            gate.configure(password, Access::default())?;
+            gate.set_project(Some(project.clone()), automatic)?;
+            let gate = Gate::default();
+            gate.load(dir.path(), a.id())?;
+            assert_eq!(gate.project(), Some((project.clone(), automatic)));
+            let (tx, mut events) = mpsc::channel(16);
+            let policy = gate.clone();
+            let running = tokio::spawn(async move { connected(host, true, tx, policy).await });
+            let mut client = start(viewer, false);
+            let (_hold, stop) = if automatic {
+                let Event::Choose {
+                    choose, stop: hold, ..
+                } = next(&mut client).await
+                else {
+                    panic!()
+                };
+                assert!(!pid.exists());
+                choose.send(Some(Secret::new(password.into()))).unwrap();
+                let Event::Direct { stop } = next(&mut events).await else {
+                    panic!()
+                };
+                (hold, stop)
+            } else {
+                let Event::Verify {
+                    code,
+                    project: Some(p),
+                    approve: Some(approve),
+                    stop,
+                } = next(&mut events).await
+                else {
+                    panic!()
+                };
+                let Event::Verify {
+                    code: other,
+                    project: None,
+                    approve: None,
+                    stop: hold,
+                } = next(&mut client).await
+                else {
+                    panic!()
+                };
+                assert_eq!(p, project);
+                assert_eq!(code, other);
+                assert!(!pid.exists());
+                if revoke {
+                    gate.set_project(None, false)?;
+                }
+                approve.send(Access::default()).unwrap();
+                if revoke {
+                    assert!(running.await?.contains("authorization changed"));
+                    assert!(!pid.exists());
+                    continue;
+                }
+                (hold, stop)
+            };
+            assert!(matches!(
+                next(&mut events).await,
+                Event::Terminal { input: None, .. }
+            ));
+            let Event::Terminal {
+                input: Some(input),
+                info,
+                ..
+            } = next(&mut client).await
+            else {
+                panic!()
+            };
+            assert_eq!(info.name, "Demo project");
+            assert_eq!(info.agent, terminal::Agent::Codex);
+            input.send(Input::Resize(31, 97)).await?;
+            input
+                .send(Input::Keys("hola ñ\r".as_bytes().to_vec()))
+                .await?;
+            let mut bytes = Vec::new();
+            timeout(Duration::from_secs(5), async {
+                while !String::from_utf8_lossy(&bytes).contains("answer=hola ñ size=31 97") {
+                    let Event::TerminalOutput(data) = next(&mut client).await else {
+                        panic!()
+                    };
+                    bytes.extend(data);
+                }
+            })
+            .await?;
+            assert!(
+                String::from_utf8_lossy(&bytes)
+                    .contains(&format!("ready {}", project.folder.display()))
+            );
+            let process: i32 = std::fs::read_to_string(&pid)?.trim().parse()?;
+            stop.send(()).unwrap();
+            timeout(Duration::from_secs(5), running).await??;
+            assert!(
+                !std::process::Command::new("kill")
+                    .args(["-0", &process.to_string()])
+                    .output()?
+                    .status
+                    .success()
+            );
+            if automatic {
+                gate.configure("some other test password", Access::default())?;
+                assert_eq!(gate.project(), Some((project, false)));
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -718,7 +908,7 @@ mod tests {
             let a = tokio::spawn(async move { serve(&host, &htx, hd, &Gate::default(), &n).await });
             let b =
                 tokio::spawn(async move { serve(&v, &vtx, vd, &Gate::default(), &network).await });
-            dial.send(Target::parse(&number)?).await?;
+            dial.send((Target::parse(&number)?, Mode::Desktop)).await?;
             let result = check_session(hrx, vrx).await;
             a.abort();
             b.abort();
@@ -729,6 +919,7 @@ mod tests {
 
     async fn check_session(mut host: Events, mut viewer: Events) -> Result<()> {
         let Event::Verify {
+            project: None,
             code,
             approve: Some(approve),
             stop,
@@ -737,6 +928,7 @@ mod tests {
             panic!()
         };
         let Event::Verify {
+            project: None,
             code: other,
             approve: None,
             stop: _hold,

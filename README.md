@@ -3,7 +3,7 @@
 [![Build and test](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml/badge.svg)](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml)
 [![License AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
-NodRelio is a Rust desktop app for helping someone at another computer. Share the main display, grant mouse and keyboard control, talk over a voice call, or exchange individual files. Manual approval is the default. Device owners can also enable password access. There is no account or built-in session time limit.
+NodRelio is a Rust desktop app for helping someone at another computer. Share the main display, grant mouse and keyboard control, talk over a voice call, exchange individual files or work in a remote project terminal. Manual approval is the default. Device owners can also enable password access. There is no account or built-in session time limit.
 
 **Alpha software.** Use it on test machines with people you trust. Anyone with remote control can operate your applications, including file dialogs. Read the [security notes](SECURITY.md) before connecting.
 
@@ -47,9 +47,22 @@ Alpha builds can receive newer prereleases and stable versions. Stable builds ig
 
 With file transfers enabled, either person can use **Send file** or **Request file**. The sender chooses a file and the recipient chooses a folder. Requests never enumerate remote folders. Transfers are limited to 4 GiB per file. Existing files are preserved. Choose a simple name with letters, digits, spaces, dots, underscores, hyphens or parentheses.
 
+## Project terminal
+
+Project terminal requires alpha 9 or later on both computers. The agent runs on the computer that owns the project. Your other computer only needs NodRelio.
+
+1. On the project computer, install and sign in to Codex CLI or Claude Code. Click **Set up project terminal** on the home screen or open **Settings → Project**.
+2. Select the agent, check the detected executable and click **Choose project folder**. Use **Locate CLI** if needed. Select `codex` or `claude` on macOS and Linux, or the native `codex.exe` or `claude.exe` on Windows. Click **Enable project terminal**.
+3. On the other computer, choose **Project terminal** under **Connect to a computer**. Enter the address and click **Connect**, or select a recent device. For a normal screen session choose **Remote desktop**.
+4. Compare the verification codes. The project computer shows the agent and folder before you click **Start agent**. The remote window accepts keyboard input, paste and scroll. The project computer shows a read-only preview. **Disconnect** or **F12** ends the session and stops the agent. Each connection starts a new CLI process.
+
+Only share with someone you trust with your account. The folder sets the starting directory. The agent can run commands and access other files with your local permissions. See [Project access](SECURITY.md#project-access).
+
+For unattended use, configure a password in **Settings → Access** first. That password already permits desktop viewing. Under **Project**, explicitly allow the password for the selected agent and save. Replacing the password requires enabling this option again. Use **Disable** to remove project access.
+
 ## Voice calls
 
-During a session, either person can press **Call**. The other computer plays a ringtone, brings NodRelio to the front and shows **Accept** and **Decline**. An unanswered call stops after 45 seconds. During the call you can mute your microphone, choose a different microphone or speaker under **Sound**, and hang up without ending the session. Set your usual devices in **Settings → Sound**.
+During a desktop session, either person can press **Call**. The other computer plays a ringtone, brings NodRelio to the front and shows **Accept** and **Decline**. An unanswered call stops after 45 seconds. During the call you can mute your microphone, choose a different microphone or speaker under **Sound**, and hang up without ending the session. Set your usual devices in **Settings → Sound**.
 
 Your microphone turns on only after you accept a call, or after the other person answers yours. Calls end with the session. They need alpha 7 or later on both computers. With an older version the session works as before and the button is hidden.
 

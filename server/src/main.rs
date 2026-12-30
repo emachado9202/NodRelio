@@ -244,7 +244,7 @@ async fn main() -> Result<()> {
     let mut relay = RelayConfig::new((ip, 9410));
     relay.min_protocol_version = ProtocolVersion::V3;
     relay.relay_urls = Some(RelayUrls::new([url.parse()?])?);
-    relay.limits.client_rx = Some(ClientRateLimit::new(1_048_576.try_into()?));
+    relay.limits.client_rx = Some(ClientRateLimit::new(2_097_152.try_into()?));
     relay.access = Arc::new(Admission {
         directory: directory.clone(),
         connections: AtomicUsize::new(0),

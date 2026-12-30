@@ -13,6 +13,7 @@ enum Tab {
     #[default]
     General,
     Access,
+    Project,
     Sound,
     Permissions,
     Updates,
@@ -26,6 +27,7 @@ pub struct Settings {
     pub updates: crate::update_ui::Updates,
     pub sound: crate::voice_ui::Sound,
     permissions: Permissions,
+    project: Option<crate::terminal_ui::Setup>,
     form: Option<Form>,
     feedback: String,
 }
@@ -38,7 +40,13 @@ struct Form {
 }
 
 impl Settings {
+    pub fn open_project(&mut self) {
+        self.clear();
+        self.tab = Tab::Project;
+    }
+
     pub fn clear(&mut self) {
+        self.project = None;
         self.form = None;
         self.feedback.clear();
     }
@@ -58,6 +66,7 @@ impl Settings {
             for (tab, key) in [
                 (Tab::General, "general"),
                 (Tab::Access, "access"),
+                (Tab::Project, "project"),
                 (Tab::Sound, "sound"),
                 (Tab::Permissions, "permissions"),
                 (Tab::Updates, "updates"),
@@ -107,6 +116,15 @@ impl Settings {
                 }
                 Tab::Updates => self.updates.settings(ui, l),
                 Tab::Permissions => self.permissions.show(ui, l),
+                Tab::Project => {
+                    if persistent {
+                        self.project
+                            .get_or_insert_with(|| crate::terminal_ui::Setup::new(gate))
+                            .show(ui, l, gate);
+                    } else {
+                        ui.label(l.text("terminal_identity"));
+                    }
+                }
                 Tab::Access => self.access(ui, l, gate, persistent),
             });
     }

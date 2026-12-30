@@ -1,6 +1,6 @@
 [package]
 name = "nodrelio"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 edition = "2024"
 description = "Consent-based remote desktop, voice calls and file transfer"
 license = "AGPL-3.0-only"
@@ -37,6 +37,9 @@ sonora-common-audio = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process"] }
 xcap = "0.11"
 tempfile = "3"
+portable-pty = "0.9"
+# Keep the parser’s fixed-size OSC buffer for untrusted terminal output.
+vt100 = { version = "0.18.1", default-features = false }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = { version = "0.29", default-features = false }

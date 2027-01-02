@@ -148,13 +148,42 @@ impl vt100::Callbacks for Replies {
                 self.0.extend(format!("\x1b[{};{}R", y + 1, x + 1).bytes());
             }
             (None, 'c', 0) => self.0.extend(b"\x1b[?1;2c"),
+            (None, 't', 18) => {
+                let (rows, cols) = screen.size();
+                self.0.extend(format!("\x1b[8;{rows};{cols}t").bytes());
+            }
             (None, 'n', 5) => self.0.extend(b"\x1b[0n"),
             _ => {}
         }
     }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        // Only report our fixed palette, never host data or the clipboard.
+        if self.0.len() > MAX_INPUT - 32 {
+            return;
+        }
+        let (tag, color) = match params {
+            [b"10", b"?"] => (10, FG),
+            [b"11", b"?"] => (11, BG),
+            _ => return,
+        };
+        self.0.extend(
+            format!(
+                "\x1b]{tag};rgb:{:04x}/{:04x}/{:04x}\x1b\\",
+                u16::from(color.r()) * 257,
+                u16::from(color.g()) * 257,
+                u16::from(color.b()) * 257
+            )
+            .bytes(),
+        );
+    }
 }
 
+type CellPos = (u16, u16);
+
 pub struct View {
+    starting: Option<std::time::Instant>,
+    selection: Option<(CellPos, CellPos)>,
     info: Info,
     input: Option<mpsc::Sender<Input>>,
     parser: vt100::Parser<Replies>,
@@ -167,6 +196,8 @@ pub struct View {
 impl View {
     pub fn new(info: Info, input: Option<mpsc::Sender<Input>>) -> Self {
         Self {
+            starting: Some(std::time::Instant::now()),
+            selection: None,
             info,
             input,
             parser: vt100::Parser::new_with_callbacks(
@@ -184,6 +215,9 @@ impl View {
 
     pub fn output(&mut self, data: &[u8]) {
         self.parser.process(data);
+        if self.starting.is_some() && !self.parser.screen().contents().trim().is_empty() {
+            self.starting = None;
+        }
         let reply = std::mem::take(&mut self.parser.callbacks_mut().0);
         if !reply.is_empty() && self.input.is_some() {
             self.send(Input::Keys(reply));
@@ -191,6 +225,7 @@ impl View {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
+        self.selection = None;
         self.parser
             .set_size(rows.try_into().unwrap(), cols.try_into().unwrap());
     }
@@ -206,70 +241,122 @@ impl View {
         accepted
     }
 
+    pub fn toolbar(&mut self, ui: &mut Ui, l: Language) {
+        ui.strong(self.info.agent.name());
+        ui.add(Label::new(RichText::new(&self.info.name).monospace()).truncate())
+            .on_hover_text(&self.info.name);
+        if self.input.is_none() {
+            ui.label(l.text("terminal_preview"));
+        }
+        let copy = if self.selection.is_some() {
+            "terminal_selection"
+        } else {
+            "terminal_copy"
+        };
+        if ui
+            .button(l.text(copy))
+            .on_hover_text(l.text("terminal_select_hint"))
+            .clicked()
+        {
+            ui.ctx().copy_text(self.copy_text());
+            self.focus = true;
+        }
+        if self.input.is_some() {
+            if ui.button(l.text("terminal_paste")).clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                self.focus = true;
+            }
+            if ui.button("−").clicked() {
+                self.zoom(-1.);
+            }
+            let (rows, cols) = self.parser.screen().size();
+            if ui
+                .button(format!("{cols} × {rows}"))
+                .on_hover_text(l.text("terminal_size"))
+                .clicked()
+            {
+                self.font_size = 15.;
+                self.focus = true;
+            }
+            if ui.button("+").clicked() {
+                self.zoom(1.);
+            }
+        }
+        if self.parser.screen().scrollback() > 0 && ui.button(l.text("terminal_live")).clicked() {
+            self.live();
+            self.focus = true;
+        }
+    }
+
+    fn zoom(&mut self, delta: f32) {
+        self.font_size = (self.font_size + delta).clamp(11., 24.);
+        self.focus = true;
+    }
+
+    fn live(&mut self) {
+        self.selection = None;
+        self.parser.screen_mut().set_scrollback(0);
+    }
+
+    pub(crate) fn copy_text(&self) -> String {
+        let screen = self.parser.screen();
+        match self.selection {
+            Some(((row, col), (end_row, end_col))) => {
+                screen.contents_between(row, col, end_row, end_col + 1)
+            }
+            None => screen.contents(),
+        }
+    }
+
+    fn reports_mouse(&self) -> bool {
+        let screen = self.parser.screen();
+        self.input.is_some()
+            && screen.scrollback() == 0
+            && screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None
+            && screen.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr
+    }
+
+    fn wheel(&mut self, lines: isize, (row, col): CellPos, local: bool) {
+        if !local && self.reports_mouse() {
+            let button = if lines > 0 { 64 } else { 65 };
+            let sequence = format!("\x1b[<{button};{};{}M", col + 1, row + 1);
+            self.send(Input::Keys(
+                sequence.repeat(lines.unsigned_abs().min(32)).into_bytes(),
+            ));
+        } else {
+            let offset = self
+                .parser
+                .screen()
+                .scrollback()
+                .saturating_add_signed(lines);
+            self.parser.screen_mut().set_scrollback(offset);
+            self.selection = None;
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, l: Language) {
         let interactive = self.input.is_some();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(self.info.agent.name());
-            ui.monospace(&self.info.name);
-            if ui.button(l.text("terminal_copy")).clicked() {
-                ui.ctx().copy_text(self.parser.screen().contents());
-                self.focus = true;
-            }
-            if interactive {
-                if ui.button(l.text("terminal_paste")).clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
-                    self.focus = true;
-                }
-                for (label, delta) in [("−", -1.), ("+", 1.)] {
-                    if ui.button(label).clicked() {
-                        self.font_size = (self.font_size + delta).clamp(11., 24.);
-                        self.focus = true;
-                    }
-                }
-            } else {
-                ui.label(l.text("terminal_preview"));
-            }
-            if self.parser.screen().scrollback() > 0 && ui.button(l.text("terminal_live")).clicked()
-            {
-                self.parser.screen_mut().set_scrollback(0);
-                self.focus = true;
-            }
-        });
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-        let inner = rect.shrink(12.);
+        // A stable ID keeps focus when controls such as "Back to live" appear.
+        let rect = ui.available_rect_before_wrap();
+        ui.advance_cursor_after_rect(rect);
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with("project-pty"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(CursorIcon::Text);
+        let inner = rect.shrink(10.);
         let (rows, cols) = self.parser.screen().size();
         let mut font = FontId::monospace(self.font_size);
         let mut step = ui.fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font) + 2.));
         if interactive {
             let size = (
-                (inner.height() / step.y) as u16,
-                (inner.width() / step.x) as u16,
+                ((inner.height() / step.y) as u16).clamp(6, 120),
+                ((inner.width() / step.x) as u16).clamp(30, 300),
             );
-            let size = (size.0.clamp(6, 120), size.1.clamp(30, 300));
             if size != (rows.get(), cols.get()) && self.send(Input::Resize(size.0, size.1)) {
                 self.resize(size.0, size.1);
-            }
-            if self.focus || response.clicked() {
-                response.request_focus();
-                self.focus = false;
-            }
-            ui.memory_mut(|m| {
-                m.set_focus_lock_filter(
-                    response.id,
-                    EventFilter {
-                        tab: true,
-                        horizontal_arrows: true,
-                        vertical_arrows: true,
-                        escape: true,
-                    },
-                )
-            });
-            if response.has_focus() {
-                let bytes = ui.input(|i| keys(&i.events, self.parser.screen(), i.modifiers));
-                if !bytes.is_empty() {
-                    self.parser.screen_mut().set_scrollback(0);
-                    self.busy = bytes.len() > MAX_INPUT || !self.send(Input::Keys(bytes));
-                }
             }
         } else {
             let factor = (inner.width() / (step.x * cols.get() as f32))
@@ -278,35 +365,113 @@ impl View {
             font.size *= factor;
             step *= factor;
         }
-        if response.hovered() {
+        if self.focus || response.clicked() || response.drag_started() {
+            response.request_focus();
+            self.focus = false;
+        }
+        let (rows, cols) = self.parser.screen().size();
+        let cell_at = |p: Pos2| {
+            let pos = (p - inner.min) / step;
+            (
+                (pos.y as u16).min(rows.get() - 1),
+                (pos.x as u16).min(cols.get() - 1),
+            )
+        };
+        let shift = ui.input(|i| i.modifiers.shift);
+        if response.dragged_by(PointerButton::Primary)
+            || response.drag_stopped_by(PointerButton::Primary)
+        {
+            if let Some((start, end)) =
+                ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()))
+            {
+                let (a, b) = (cell_at(start), cell_at(end));
+                self.selection = Some((a.min(b), a.max(b)));
+            }
+        } else if response.clicked_by(PointerButton::Primary) {
+            self.selection = None;
+            if !shift
+                && self.reports_mouse()
+                && let Some(p) = response
+                    .interact_pointer_pos()
+                    .filter(|p| inner.contains(*p))
+            {
+                let (row, col) = cell_at(p);
+                let pos = format!("{};{}", col + 1, row + 1);
+                self.send(Input::Keys(
+                    format!("\x1b[<0;{pos}M\x1b[<0;{pos}m").into_bytes(),
+                ));
+            }
+        }
+        if response.hovered()
+            && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+        {
             self.scroll += ui.input(|i| i.smooth_scroll_delta.y) / step.y;
             let lines = self.scroll.trunc() as isize;
             self.scroll -= lines as f32;
             if lines != 0 {
-                let offset = self
-                    .parser
-                    .screen()
-                    .scrollback()
-                    .saturating_add_signed(lines);
-                self.parser.screen_mut().set_scrollback(offset);
+                self.wheel(lines, cell_at(p), shift);
             }
         }
-        ui.painter().rect_filled(rect, 10, BG);
-        if interactive && response.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                10,
-                Stroke::new(2., Color32::from_rgb(78, 125, 235)),
-                StrokeKind::Inside,
-            );
+        if response.has_focus() {
+            let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
+            if copy && (self.selection.is_some() || !interactive || !ui.input(|i| i.modifiers.ctrl))
+            {
+                ui.ctx().copy_text(self.copy_text());
+            } else if interactive {
+                ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        response.id,
+                        EventFilter {
+                            tab: true,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        },
+                    )
+                });
+                let bytes = ui.input(|i| keys(&i.events, self.parser.screen(), i.modifiers));
+                if !bytes.is_empty() {
+                    self.live();
+                    self.busy = bytes.len() > MAX_INPUT || !self.send(Input::Keys(bytes));
+                }
+            }
         }
+        ui.painter().rect_filled(rect, 6, BG);
+        let painter = ui.painter_at(inner);
         paint(
-            &ui.painter_at(inner),
+            &painter,
             inner.min,
             self.parser.screen(),
             font,
             step,
+            self.selection,
         );
+        if let Some(since) = self.starting {
+            let label = if since.elapsed().as_secs() < 6 {
+                format!(
+                    "{} {}…",
+                    l.text("terminal_starting"),
+                    self.info.agent.name()
+                )
+            } else {
+                l.text("terminal_waiting").to_owned()
+            };
+            painter.text(
+                inner.left_top(),
+                Align2::LEFT_TOP,
+                label,
+                FontId::monospace(13.),
+                FG,
+            );
+        } else if interactive && !response.has_focus() {
+            painter.text(
+                inner.right_top(),
+                Align2::RIGHT_TOP,
+                l.text("terminal_focus"),
+                FontId::proportional(13.),
+                Color32::LIGHT_BLUE,
+            );
+        }
         if self.busy {
             let banner = Rect::from_min_size(rect.min, vec2(rect.width(), 30.));
             ui.painter().rect_filled(banner, 6, Color32::DARK_RED);
@@ -410,7 +575,14 @@ fn color(color: vt100::Color, default: Color32) -> Color32 {
     }
 }
 
-fn paint(p: &Painter, origin: Pos2, screen: &vt100::Screen, font: FontId, step: Vec2) {
+fn paint(
+    p: &Painter,
+    origin: Pos2,
+    screen: &vt100::Screen,
+    font: FontId,
+    step: Vec2,
+    selection: Option<(CellPos, CellPos)>,
+) {
     let (rows, cols) = screen.size();
     let cursor =
         (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position());
@@ -431,6 +603,10 @@ fn paint(p: &Painter, origin: Pos2, screen: &vt100::Screen, font: FontId, step: 
             }
             if cell.bold() {
                 fg = fg.lerp_to_gamma(Color32::WHITE, 0.22);
+            }
+            if selection.is_some_and(|(a, b)| (a..=b).contains(&(row, col))) {
+                bg = Color32::from_rgb(47, 80, 142);
+                fg = Color32::WHITE;
             }
             if bg != BG {
                 p.rect_filled(rect, 0, bg);
@@ -457,6 +633,65 @@ fn paint(p: &Painter, origin: Pos2, screen: &vt100::Screen, font: FontId, step: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn viewer() -> (View, mpsc::Receiver<Input>) {
+        let (tx, rx) = mpsc::channel(8);
+        (
+            View::new(
+                Info {
+                    name: "Demo".into(),
+                    agent: Agent::Codex,
+                },
+                Some(tx),
+            ),
+            rx,
+        )
+    }
+
+    #[test]
+    fn startup_answers_palette_and_geometry_without_clipboard_or_window_access() {
+        let (mut view, mut rx) = viewer();
+        view.output(b"\x1b[?2004h\x1b[?u\x1b[c\x1b[6n\x1b]10;");
+        view.output(b"?\x1b\\\x1b]11;?\x07\x1b[18t\x1b]52;c;?\x07\x1b]2;title\x07");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Input::Keys(b"\x1b[?1;2c\x1b[1;1R".to_vec())
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Input::Keys(
+                b"\x1b]10;rgb:dddd/e6e6/f4f4\x1b\\\x1b]11;rgb:0f0f/1717/2626\x1b\\\x1b[8;28;96t"
+                    .to_vec()
+            )
+        );
+        assert!(rx.try_recv().is_err());
+        view.output(b"\x1b[?1049h\x1b[?25l\x1b[1;1H\x1b[J");
+        assert!(view.starting.is_some());
+        view.output(b"Welcome to Codex");
+        assert!(view.starting.is_none());
+        view.selection = Some(((0, 11), (0, 15)));
+        assert_eq!(view.copy_text(), "Codex");
+        view.resize(24, 80);
+        assert!(view.selection.is_none());
+    }
+
+    #[test]
+    fn wheel_events_follow_the_program_mouse_mode_and_shift_stays_local() {
+        let (mut view, mut rx) = viewer();
+        view.wheel(1, (4, 6), false);
+        assert!(rx.try_recv().is_err());
+        view.output(b"\x1b[?1003h\x1b[?1006h");
+        view.wheel(-2, (4, 6), false);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Input::Keys(b"\x1b[<65;7;5M\x1b[<65;7;5M".to_vec())
+        );
+        view.wheel(2, (4, 6), true);
+        assert!(rx.try_recv().is_err());
+        view.output(b"\x1b[?1006l");
+        view.wheel(1, (4, 6), false);
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn terminal_renders_split_utf8_and_answers_only_device_queries() {

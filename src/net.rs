@@ -629,6 +629,116 @@ mod tests {
             .unwrap()
     }
 
+    // Run only with a disposable, signed-out CLI profile. No prompt is submitted.
+    #[tokio::test]
+    #[ignore = "requires an isolated Codex or Claude Code installation"]
+    async fn interactive_cli_over_local_peers() -> Result<()> {
+        let exe = PathBuf::from(std::env::var_os("NODRELIO_TEST_CLI").context("Missing test CLI")?);
+        let agent = if exe.file_stem().is_some_and(|name| name == "claude") {
+            terminal::Agent::Claude
+        } else {
+            terminal::Agent::Codex
+        };
+        let dir = tempfile::tempdir()?;
+        let project = terminal::Project {
+            agent,
+            executable: exe,
+            folder: dir.path().canonicalize()?,
+        };
+        project.validate()?;
+        let (_a, _b, host, viewer) = peers_with(terminal::ALPN).await?;
+        let (mut tx, rx) = viewer.open_bi().await?;
+        tx.write_all(b"T").await?;
+        let (out, mut inc) = host.accept_bi().await?;
+        inc.read_exact(&mut [0]).await?;
+        let (host_ui, mut preview) = mpsc::channel(8);
+        let (client_ui, mut events) = mpsc::channel(8);
+        let server = terminal::host(project, out, inc, &host_ui, host.remote_id());
+        let client = terminal::viewer(tx, rx, &client_ui, viewer.remote_id());
+        let check = async {
+            let Event::Terminal {
+                info,
+                input: Some(input),
+                ..
+            } = next(&mut events).await
+            else {
+                panic!()
+            };
+            use eframe::egui::{self, Context, RawInput};
+            let mut view = crate::terminal_ui::View::new(info, Some(input));
+            let ctx = Context::default();
+            let frame = |view: &mut crate::terminal_ui::View, events| {
+                ctx.run_ui(
+                    RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900., 768.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| view.toolbar(ui, Default::default()));
+                            view.show(ui, Default::default());
+                        });
+                    },
+                )
+                .drop_without_applying_deltas();
+            };
+            frame(&mut view, vec![]);
+            let start = std::time::Instant::now();
+            loop {
+                let Event::TerminalOutput(data) = next(&mut events).await else {
+                    panic!()
+                };
+                view.output(&data);
+                let text = view.copy_text();
+                if text.contains(agent.name()) && text.contains("Welcome") {
+                    eprintln!(
+                        "{} welcome screen rendered in {:?}",
+                        agent.name(),
+                        start.elapsed()
+                    );
+                    break;
+                }
+            }
+            // Wait for the initial menu to settle, then navigate without accepting anything.
+            while let Ok(Some(Event::TerminalOutput(data))) =
+                timeout(Duration::from_millis(500), events.recv()).await
+            {
+                view.output(&data);
+            }
+            let before = view.copy_text();
+            frame(
+                &mut view,
+                vec![egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            loop {
+                let Event::TerminalOutput(data) = next(&mut events).await else {
+                    panic!()
+                };
+                view.output(&data);
+                if view.copy_text() != before {
+                    frame(&mut view, vec![]);
+                    return Ok(());
+                }
+            }
+        };
+        tokio::select! {
+            result = server => anyhow::bail!("Host ended early: {result:?}"),
+            result = client => anyhow::bail!("Viewer ended early: {result:?}"),
+            _ = async {while preview.recv().await.is_some() {}} => anyhow::bail!("Preview closed"),
+            result = timeout(Duration::from_secs(15),check) => result?,
+        }
+    }
+
     #[tokio::test]
     async fn disabled_terminal_never_prompts_or_falls_back() -> Result<()> {
         let (_a, _b, host, viewer) = peers_with(terminal::ALPN).await?;

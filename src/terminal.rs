@@ -205,6 +205,11 @@ impl Terminal {
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
         let mut cmd = CommandBuilder::new(&project.executable);
+        // The interactive updater can leave a newly connected PTY blank for
+        // several seconds. Keep the override local to this Codex process.
+        if project.agent == Agent::Codex {
+            cmd.args(["-c", "check_for_update_on_startup=false"]);
+        }
         cmd.cwd(&project.folder);
         cmd.env("PWD", &project.folder);
         cmd.env("TERM", "xterm-256color");

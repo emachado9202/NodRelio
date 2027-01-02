@@ -3,7 +3,7 @@
 [![Build and test](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml/badge.svg)](https://github.com/emachado9202/NodRelio/actions/workflows/build.yml)
 [![License AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
-NodRelio is a Rust desktop app for helping someone at another computer. Share the main display, grant mouse and keyboard control, talk over a voice call, exchange individual files or work in a remote project terminal. Manual approval is the default. Device owners can also enable password access. There is no account or built-in session time limit.
+NodRelio is a Rust desktop app for helping someone at another computer. Choose a display to share, grant mouse and keyboard control, talk over a voice call, exchange individual files or work in a remote project terminal. Manual approval is the default. Device owners can also enable password access. There is no account or built-in session time limit.
 
 **Alpha software.** Use it on test machines with people you trust. Anyone with remote control can operate your applications, including file dialogs. Read the [security notes](SECURITY.md) before connecting.
 
@@ -42,10 +42,10 @@ Alpha builds can receive newer prereleases and stable versions. Stable builds ig
 2. On the computer sharing its screen, click **Copy address** and send the number through a trusted channel.
 3. On the other computer, paste it into **Connect to a computer** and click **Connect**.
 4. Compare the eight digits displayed on both computers over a trusted call. Decline if the codes differ or you did not expect a request.
-5. On the sharing computer, confirm the match and click **Share screen**. The default is view only. Select **Mouse and keyboard** or **File transfers** beforehand to grant those permissions for this session.
+5. On the sharing computer, confirm the match and click **Share screen**. The default is view only. Select a display and grant only the permissions needed. **Mouse and keyboard**, **File transfers**, clipboard offers and computer sound are separate choices. Older clients offer fewer choices.
 6. Click inside the remote image to type. Use **Disconnect** or press **F12** while the NodRelio window has focus to end the session.
 
-With file transfers enabled, either person can use **Send file** or **Request file**. The sender chooses a file and the recipient chooses a folder. Requests never enumerate remote folders. Transfers are limited to 4 GiB per file. Existing files are preserved. Choose a simple name with letters, digits, spaces, dots, underscores, hyphens or parentheses.
+With file transfers enabled, either person can use **Send file** or **Request file**. The sender chooses a file and the recipient chooses a folder. Requests never enumerate remote folders. Transfers are limited to 4 GiB per file. Each direction has its own progress and cancel button. Wait for delivery confirmation. When both computers support version 4, interrupted transfers keep a hidden `.nodrelio-*.part` in the selected folder. To resume, send the same file from the same device and accept it into the same folder. Delete unwanted partials after disconnecting. Resuming may temporarily use space for both the partial and the completed file. Existing files are preserved. Choose a simple name with letters, digits, spaces, dots, underscores, hyphens or parentheses.
 
 ## Project terminal
 
@@ -105,11 +105,20 @@ Keep the device identity file private. If it is unavailable or another instance 
 
 NodRelio uses iroh to establish encrypted QUIC sessions. It can route through a relay and upgrade to a direct connection when possible. Direct connections between different networks need alpha 8 or later on both computers. The session bar shows **Direct** or **Relayed** and the response time. Availability and performance depend on the relay, the network and the devices. See the [protocol](docs/protocol.md) and [server setup](server/README.md).
 
-This release supports one session and one display at a time. It streams JPEG frames up to 1600 × 1000 at a target of 10 fps. Basic text, navigation keys, mouse buttons, dragging and vertical scrolling are supported. Global shortcuts, clipboard sync, sharing the computer’s sound and resumable transfers are outside this alpha.
+### Desktop controls
+
+One computer can share one display at a time. The host can change displays and pause control without ending the session. Switching displays pauses remote control until the host resumes it. Disconnecting the selected monitor ends capture.
+
+On two version 4 desktops, open **Diagnostics** for the encoder, frame rate, traffic, packet loss, route changes and local processing times. Video targets up to 1920 × 1080 and 30 fps with H.264. An idle screen produces fewer frames. The host tries VideoToolbox on macOS or Media Foundation on Windows and can fall back to OpenH264 software encoding. Linux uses software encoding. Choose **Use JPEG** for compatibility. Older desktops keep JPEG at up to 1600 × 1000 and 10 fps.
+
+- **Shortcuts** sends common key combinations while control is granted. Local keyboard shortcuts may be intercepted by your OS. Paste on the remote desktop uses its own clipboard.
+- **Send clipboard text** offers up to 64 KiB of text. The other person can copy it locally or dismiss it. This never pastes or executes the received text.
+- **Computer sound** shares the host's playback, including notifications. It pauses during voice calls. macOS needs system audio recording permission and an output-only device. Windows uses WASAPI loopback. Linux requires `parec` from `pulseaudio-utils` with a PulseAudio or compatible PipeWire playback monitor.
+- After an established v4 desktop connection times out or resets, the viewer schedules one retry to the same peer key. Cancel during the countdown or press F12. A new connection requires fresh approval or password entry. Calls, file offers and terminals never restart automatically.
 
 ## Build from source
 
-Install stable Rust, CMake and the native build tools for your OS. Use Xcode Command Line Tools and `brew install cmake` on macOS, or Visual Studio Build Tools with Desktop development with C++ on Windows. CMake builds the bundled Opus audio codec.
+Install stable Rust, CMake and the native build tools for your OS. Use Xcode Command Line Tools and `brew install cmake` on macOS, or Visual Studio Build Tools with Desktop development with C++ on Windows. CMake builds the bundled Opus audio codec. A C++ compiler builds OpenH264. Review [video dependency notices](VIDEO-NOTICES.md) before distributing builds.
 
 On Ubuntu 24.04 install the build dependencies first.
 

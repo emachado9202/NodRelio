@@ -28,6 +28,7 @@ use tokio::{
 #[cfg(test)]
 use iroh::endpoint::presets;
 
+pub const DESKTOP_V4: &[u8] = b"nodrelio/4";
 const CALL_ALPN: &[u8] = b"nodrelio/3";
 const AUTH_ALPN: &[u8] = b"nodrelio/2";
 pub const ALPN: &[u8] = b"nodrelio/1";
@@ -37,6 +38,12 @@ type Ui = mpsc::Sender<Event>;
 pub struct Access {
     pub control: bool,
     pub files: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clipboard: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sound: bool,
+    #[serde(skip)]
+    pub monitor: Option<u32>,
 }
 
 /// How the session currently reaches the other computer.
@@ -44,6 +51,10 @@ pub struct Access {
 pub struct Link {
     pub relay: bool,
     pub rtt: Duration,
+    pub fps: u64,
+    pub bytes_per_second: u64,
+    pub loss: f32,
+    pub switches: u32,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -72,7 +83,9 @@ pub enum Event {
     Direct {
         stop: oneshot::Sender<()>,
     },
+    Interrupted(EndpointId),
     Verify {
+        v4: bool,
         project: Option<terminal::Project>,
         code: String,
         approve: Option<oneshot::Sender<Access>>,
@@ -85,6 +98,9 @@ pub enum Event {
         queue: mpsc::Sender<Option<PathBuf>>,
         voice: Option<call::Voice>,
         link: watch::Receiver<Option<Link>>,
+        stats: Arc<desktop::Stats>,
+        media: Option<crate::media::Panel>,
+        progress: files::Progress,
     },
     Call(call::Status),
     Frame(ColorImage),
@@ -116,6 +132,7 @@ pub async fn run(
     let network = Network::configured().context("Invalid NodRelio server configuration")?;
     let mut builder = network.builder().transport_config(transport()).alpns(vec![
         terminal::ALPN.to_vec(),
+        DESKTOP_V4.to_vec(),
         CALL_ALPN.to_vec(),
         AUTH_ALPN.to_vec(),
         ALPN.to_vec(),
@@ -200,7 +217,7 @@ async fn serve(
                         if mode == Mode::Terminal {
                             return ep.connect(peer, terminal::ALPN).await;
                         }
-                        for alpn in [CALL_ALPN, AUTH_ALPN] {
+                        for alpn in [DESKTOP_V4,CALL_ALPN, AUTH_ALPN] {
                             if let Ok(c) = ep.connect(peer.clone(), alpn).await {
                                 return Ok(c);
                             }
@@ -232,7 +249,7 @@ async fn serve(
                     presence::ALPN if replies.len() < MAX_PENDING => {
                         replies.spawn(timeout(Duration::from_secs(4), presence::reply(c, busy)));
                     }
-                    ALPN | AUTH_ALPN | CALL_ALPN | terminal::ALPN if !busy => {
+                    ALPN | AUTH_ALPN | CALL_ALPN | DESKTOP_V4 | terminal::ALPN if !busy => {
                         active.spawn(connected(c, true, ui.clone(), gate.clone()));
                     }
                     _ => c.close(1u32.into(), b"busy"),
@@ -246,8 +263,32 @@ async fn serve(
     }
 }
 
+fn retryable(host: bool, alpn: &[u8], reason: Option<iroh::endpoint::ConnectionError>) -> bool {
+    use iroh::endpoint::ConnectionError;
+    !host
+        && alpn == DESKTOP_V4
+        && matches!(
+            reason,
+            Some(ConnectionError::TimedOut | ConnectionError::Reset)
+        )
+}
+
+#[test]
+fn only_lost_outgoing_desktops_are_retried() {
+    use iroh::endpoint::ConnectionError::*;
+    assert!(retryable(false, DESKTOP_V4, Some(TimedOut)));
+    assert!(retryable(false, DESKTOP_V4, Some(Reset)));
+    assert!(!retryable(true, DESKTOP_V4, Some(TimedOut)));
+    assert!(!retryable(false, terminal::ALPN, Some(TimedOut)));
+    assert!(!retryable(false, DESKTOP_V4, Some(LocallyClosed)));
+    assert!(!retryable(false, DESKTOP_V4, None));
+}
+
 async fn connected(conn: Connection, host: bool, ui: Ui, gate: Gate) -> String {
     let result = session(&conn, host, &ui, &gate).await;
+    if retryable(host, conn.alpn(), conn.close_reason()) {
+        let _ = ui.send(Event::Interrupted(conn.remote_id())).await;
+    }
     conn.close(0u32.into(), b"closed");
     match result {
         Ok(()) => "Session ended".to_owned(),
@@ -285,6 +326,7 @@ async fn exchange(
     stop: oneshot::Sender<()>,
     gate: &Gate,
 ) -> Result<()> {
+    let v4 = conn.alpn() == DESKTOP_V4;
     let code = verification(conn)?;
     let wait = Duration::from_secs(90);
     let modern = conn.alpn() != ALPN;
@@ -325,6 +367,7 @@ async fn exchange(
             Method::Request => {
                 let (approve, answer) = oneshot::channel();
                 ui.send(Event::Verify {
+                    v4,
                     project: project.as_ref().map(|(p, _)| p.clone()),
                     code,
                     approve: Some(approve),
@@ -336,6 +379,10 @@ async fn exchange(
             Method::Password => {
                 let grant =
                     timeout(Duration::from_secs(20), gate.verify(conn, &mut tx, &mut rx)).await??;
+                ensure!(
+                    !grant.sound && !grant.clipboard,
+                    "Session-only permissions require manual approval"
+                );
                 ui.send(Event::Direct { stop }).await?;
                 grant
             }
@@ -376,6 +423,7 @@ async fn exchange(
             }
         } else {
             ui.send(Event::Verify {
+                v4,
                 project: None,
                 code,
                 approve: None,
@@ -389,12 +437,41 @@ async fn exchange(
         let access = timeout(wait, wire::recv::<Access>(&mut rx)).await??;
         (tx, rx, access)
     };
+    ensure!(
+        v4 || (!access.sound && !access.clipboard),
+        "Wrong session version"
+    );
+    let stats = Arc::new(desktop::Stats::default());
+    *stats.monitor.lock().unwrap() = access.monitor;
+    let progress = files::Progress::default();
+    let (panel, lane) = crate::media::channel();
+    let stream = if v4 && (access.sound || access.clipboard) {
+        // Only the host opens this stream. Finish setup before either side starts files.
+        Some(
+            timeout(Duration::from_secs(10), async {
+                if host {
+                    let (mut s, r) = conn.open_bi().await?;
+                    s.write_all(b"M").await?;
+                    Ok::<_, anyhow::Error>((s, r))
+                } else {
+                    let (s, mut r) = conn.accept_bi().await?;
+                    let mut tag = [0];
+                    r.read_exact(&mut tag).await?;
+                    ensure!(tag == *b"M", "Expected media stream");
+                    Ok((s, r))
+                }
+            })
+            .await??,
+        )
+    } else {
+        None
+    };
     let (input, mut commands) = mpsc::channel::<Input>(1024);
     let (queue, pending) = mpsc::channel(1);
     let (report, link) = watch::channel(None);
     let pace = Pace::default();
     let ringing = AtomicBool::new(false);
-    let (voice, calls) = if conn.alpn() == CALL_ALPN {
+    let (voice, calls) = if v4 || conn.alpn() == CALL_ALPN {
         let (commands, requests) = mpsc::channel(4);
         let shared = Arc::new(crate::voice::Shared::default());
         let voice = call::Voice {
@@ -408,55 +485,101 @@ async fn exchange(
     ui.send(Event::Active {
         remote: conn.remote_id(),
         access,
-        input,
+        input: input.clone(),
         queue,
         voice,
         link,
+        stats: stats.clone(),
+        progress: progress.clone(),
+        media: v4.then_some(panel),
     })
     .await?;
     let desktop = async {
         if host {
             tokio::select! {
-                result = desktop::broadcast(tx, conn, &pace) => result,
-                result = desktop::control(rx, access.control, &ringing) => result,
+                result = desktop::broadcast(tx, conn, &pace,stats.clone()) => result,
+                result = desktop::control(rx, access.control, &ringing,stats.clone(),v4) => result,
             }
         } else {
             let send = async {
                 while let Some(event) = commands.recv().await {
-                    ensure!(access.control, "Control disabled");
                     for event in desktop::latest(event, &mut commands).into_iter().flatten() {
+                        ensure!(
+                            access.control || (v4 && matches!(event, Input::JpegFallback)),
+                            "Control disabled"
+                        );
                         wire::send(&mut tx, &event).await?;
                     }
                 }
                 Ok(())
             };
             tokio::select! {
-                result = desktop::display(rx,ui) => result,
+                result = desktop::display(rx,ui,v4,&stats,&input) => result,
                 result = send => result,
             }
         }
     };
     let links = async {
+        let mut prev = conn.stats();
+        let mut before = 0;
+        let mut previous_route = None;
+        let mut switches = 0;
+        let mut start = std::time::Instant::now();
         loop {
+            let now = conn.stats();
+            let frames = stats.frames.load(std::sync::atomic::Ordering::Relaxed);
+            let elapsed = start.elapsed().as_secs_f64().max(1.);
+            let bytes = if host {
+                now.udp_tx.bytes.saturating_sub(prev.udp_tx.bytes)
+            } else {
+                now.udp_rx.bytes.saturating_sub(prev.udp_rx.bytes)
+            };
+            let loss = 100. * now.lost_packets.saturating_sub(prev.lost_packets) as f32
+                / now.sent_packets.saturating_sub(prev.sent_packets).max(1) as f32;
             let link = conn.paths().iter().find(|p| p.is_selected()).map(|p| Link {
                 relay: p.is_relay(),
                 rtt: p.rtt(),
+                fps: ((frames - before) as f64 / elapsed).round() as u64,
+                bytes_per_second: (bytes as f64 / elapsed) as u64,
+                loss: loss.min(100.),
+                switches: {
+                    if previous_route
+                        .replace(p.is_relay())
+                        .is_some_and(|old| old != p.is_relay())
+                    {
+                        switches += 1
+                    }
+                    switches
+                },
             });
+            start = std::time::Instant::now();
+            prev = now;
+            before = frames;
             report.send_replace(link);
             tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let paused = Arc::new(AtomicBool::new(false));
+    let media = async {
+        if let Some(stream) = stream {
+            lane.run(conn, host, access, ui, paused.clone(), stream)
+                .await
+        } else {
+            std::future::pending::<Result<()>>().await
         }
     };
     let calls = async {
         match calls {
             Some((requests, shared)) => {
-                call::run(conn, ui, requests, shared, &pace, &ringing).await
+                call::run(conn, ui, requests, shared, &pace, &ringing, &paused).await
             }
             None => std::future::pending().await,
         }
     };
     tokio::select! {
         result = desktop => result,
-        result = files::transfers(conn, ui, pending, &pace), if access.files => result,
+        result = media => result,
+        result = files::transfers(conn, ui, pending, &pace,progress), if access.files => result,
         result = calls => result,
         () = links => Ok(()),
     }
@@ -562,6 +685,7 @@ mod tests {
                 (hold, stop)
             } else {
                 let Event::Verify {
+                    v4: _,
                     code,
                     project: Some(p),
                     approve: Some(approve),
@@ -571,6 +695,7 @@ mod tests {
                     panic!()
                 };
                 let Event::Verify {
+                    v4: _,
                     code: other,
                     project: None,
                     approve: None,
@@ -646,7 +771,8 @@ mod tests {
     #[tokio::test]
     async fn password_or_manual_and_revocation() -> Result<()> {
         password_session(AUTH_ALPN).await?;
-        password_session(CALL_ALPN).await
+        password_session(CALL_ALPN).await?;
+        password_session(DESKTOP_V4).await
     }
 
     async fn password_session(alpn: &[u8]) -> Result<()> {
@@ -660,6 +786,7 @@ mod tests {
         let grant = Access {
             control: false,
             files: true,
+            ..Default::default()
         };
         let gate = Gate::default();
         gate.load(dir.path(), host.id())?;
@@ -740,6 +867,7 @@ mod tests {
         };
         choose.send(None).unwrap();
         let Event::Verify {
+            v4: _,
             stop,
             approve: Some(_answer),
             ..
@@ -753,6 +881,7 @@ mod tests {
         assert!(!dir.path().join("access-v1.json").exists());
         let mut client = start(connect().await?, false);
         let Event::Verify {
+            v4: _,
             stop: _hold,
             approve: None,
             ..
@@ -761,6 +890,7 @@ mod tests {
             panic!()
         };
         let Event::Verify {
+            v4: _,
             stop,
             approve: Some(_answer),
             ..
@@ -801,6 +931,7 @@ mod tests {
         let conn = timeout(Duration::from_secs(8), viewer.connect(addr.clone(), ALPN)).await??;
         let mut client = start(conn, false);
         let Event::Verify {
+            v4: _,
             stop,
             approve: Some(approve),
             ..
@@ -848,6 +979,7 @@ mod tests {
         let mut host = start(a, true);
         let mut viewer = start(b, false);
         let Event::Verify {
+            v4: _,
             stop,
             approve: _approval,
             ..
@@ -917,8 +1049,69 @@ mod tests {
         .await?
     }
 
+    #[tokio::test]
+    async fn v4_video_and_verified_transfers_both_ways() -> Result<()> {
+        let (_h, _v, a, b) = peers_with(DESKTOP_V4).await?;
+        check_session(start(a, true), start(b, false)).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn v4_clipboard_sound_and_fallback_keep_voice_available() -> Result<()> {
+        let (_h, _v, a, b) = peers_with(DESKTOP_V4).await?;
+        let (mut host, mut viewer) = (start(a, true), start(b, false));
+        let Event::Verify {
+            approve: Some(approve),
+            stop,
+            v4: true,
+            ..
+        } = next(&mut host).await
+        else {
+            panic!()
+        };
+        let _waiting = next(&mut viewer).await;
+        approve
+            .send(Access {
+                clipboard: true,
+                sound: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let h = next(&mut host).await;
+        let v = next(&mut viewer).await;
+        let Event::Active {
+            media: Some(sender),
+            stats,
+            ..
+        } = &h
+        else {
+            panic!()
+        };
+        let Event::Active {
+            media: Some(receiver),
+            voice: Some(phone),
+            stats: remote,
+            ..
+        } = &v
+        else {
+            panic!()
+        };
+        assert!(matches!(next(&mut viewer).await, Event::Frame(_)));
+        assert_ne!(stats.codec.load(std::sync::atomic::Ordering::Relaxed), 0);
+        sender.send.send("hola ñ".into()).await?;
+        receiver.send.send("back".into()).await?;
+        until(|| receiver.received.borrow().as_deref() == Some("hola ñ")).await;
+        until(|| sender.received.borrow().as_deref() == Some("back")).await;
+        stats.jpeg.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(matches!(next(&mut viewer).await, Event::Frame(_)));
+        assert_eq!(remote.codec.load(std::sync::atomic::Ordering::Relaxed), 0);
+        phone.commands.send(call::Command::Call).await?;
+        assert_eq!(status(&mut host).await, call::Status::Incoming);
+        let _ = stop.send(());
+        Ok(())
+    }
     async fn check_session(mut host: Events, mut viewer: Events) -> Result<()> {
         let Event::Verify {
+            v4: _,
             project: None,
             code,
             approve: Some(approve),
@@ -928,6 +1121,7 @@ mod tests {
             panic!()
         };
         let Event::Verify {
+            v4: _,
             project: None,
             code: other,
             approve: None,
@@ -945,6 +1139,7 @@ mod tests {
         let access = Access {
             control: false,
             files: true,
+            ..Default::default()
         };
         approve.send(access).unwrap();
         let Event::Active {
@@ -1008,6 +1203,7 @@ mod tests {
         viewer: &mut Events,
     ) -> (oneshot::Sender<()>, call::Voice, call::Voice, Vec<Event>) {
         let Event::Verify {
+            v4: _,
             approve: Some(approve),
             stop,
             ..
@@ -1095,6 +1291,7 @@ mod tests {
         let (_h, _v, a, b) = timeout(Duration::from_secs(12), peers_with(AUTH_ALPN)).await??;
         let (mut host, mut viewer) = (start(a, true), start(b, false));
         let Event::Verify {
+            v4: _,
             approve: Some(approve),
             stop: _one,
             ..
@@ -1120,10 +1317,9 @@ mod tests {
         let (_h, _v, host, viewer) = timeout(Duration::from_secs(12), peers()).await??;
         let (ui, mut events) = mpsc::channel(8);
         let (_keep, requests) = mpsc::channel(1);
-        let server =
-            tokio::spawn(
-                async move { files::transfers(&host, &ui, requests, &Pace::default()).await },
-            );
+        let server = tokio::spawn(async move {
+            files::transfers(&host, &ui, requests, &Pace::default(), Default::default()).await
+        });
         let src = tempfile::tempdir()?;
         let dst = tempfile::tempdir()?;
         let path = src.path().join("report.txt");
@@ -1133,10 +1329,9 @@ mod tests {
         for folder in [None, Some(dst.path().to_path_buf())] {
             let peer = viewer.clone();
             let file = path.clone();
-            let send =
-                tokio::spawn(
-                    async move { files::outgoing(&peer, Some(file), &Pace::default()).await },
-                );
+            let send = tokio::spawn(async move {
+                files::outgoing(&peer, Some(file), &Pace::default(), &Default::default()).await
+            });
             let Event::Offer { reply, .. } = next(&mut events).await else {
                 panic!()
             };
@@ -1156,7 +1351,7 @@ mod tests {
         wire::send(&mut tx, &Input::Move(1, 1)).await?;
         let rx = host.accept_uni().await?;
         assert!(
-            desktop::control(rx, false, &AtomicBool::new(false))
+            desktop::control(rx, false, &AtomicBool::new(false), Arc::default(), false)
                 .await
                 .is_err()
         );
@@ -1225,4 +1420,13 @@ async fn presence_by_number() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await?
+}
+
+#[test]
+fn old_access_json_and_local_monitor_selection() {
+    let raw = r#"{"control":true,"files":false}"#;
+    let mut access: Access = serde_json::from_str(raw).unwrap();
+    assert!(access.control && !access.clipboard && !access.sound);
+    access.monitor = Some(7);
+    assert_eq!(serde_json::to_string(&access).unwrap(), raw);
 }

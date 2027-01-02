@@ -13,6 +13,7 @@ mod icon;
 mod identity;
 #[cfg(target_os = "linux")]
 mod launcher;
+mod media;
 mod net;
 mod pace;
 mod permissions;
@@ -26,6 +27,7 @@ mod tray;
 mod ui;
 mod update;
 mod update_ui;
+mod video;
 mod voice;
 mod voice_ui;
 mod wire;

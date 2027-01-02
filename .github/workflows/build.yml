@@ -79,7 +79,7 @@ jobs:
       - run: cargo test --locked --release
       - name: Check capture and input in an isolated X11 session
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1024x768x24" env NODRELIO_TEST_XVFB=1 cargo test --locked --release virtual_display -- --ignored
+        run: xvfb-run -a -s "-noreset -screen 0 1024x768x24" env NODRELIO_TEST_XVFB=1 cargo test --locked --release virtual_display -- --ignored
       - name: Build contributor binary
         if: "!startsWith(github.ref, 'refs/tags/v')"
         run: cargo build --locked --release

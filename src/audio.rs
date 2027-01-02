@@ -108,8 +108,20 @@ mod live {
         };
     }
 
+    #[cfg(target_os = "linux")]
+    struct MonitorProcess(std::process::Child);
+    #[cfg(target_os = "linux")]
+    impl Drop for MonitorProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     pub struct Input {
-        _stream: Stream,
+        _stream: Option<Stream>,
+        #[cfg(target_os = "linux")]
+        _monitor: Option<MonitorProcess>,
         queue: Consumer<f32>,
         failed: Arc<AtomicBool>,
         block: Vec<f32>,
@@ -147,6 +159,75 @@ mod live {
         pub fn open(id: Option<&str>) -> Result<Self> {
             let device = find(id, true)?;
             let supported = device.default_input_config()?;
+            Self::start(device, supported)
+        }
+        pub fn loopback() -> Result<Self> {
+            // CPAL uses a CoreAudio tap or WASAPI loopback on output-only devices.
+            // Never substitute the default microphone for missing playback capture.
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                let output = find(None, false)?;
+                #[cfg(target_os = "macos")]
+                ensure!(
+                    output.supported_input_configs()?.next().is_none(),
+                    "Output has microphone inputs"
+                );
+                let format = output.default_output_config()?;
+                Self::start(output, format)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                // Use the playback monitor explicitly. Opening the default capture source
+                // here would record a microphone on most PulseAudio/PipeWire desktops.
+                use std::{
+                    io::Read,
+                    process::{Command, Stdio},
+                };
+                let mut child = MonitorProcess(
+                    Command::new("/usr/bin/parec")
+                        .args([
+                            "--raw",
+                            "--device=@DEFAULT_MONITOR@",
+                            "--rate=48000",
+                            "--channels=1",
+                            "--format=float32le",
+                            "--latency-msec=20",
+                        ])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .spawn()?,
+                );
+                let mut out = child.0.stdout.take().context("Missing system monitor")?;
+                let (mut writer, queue) = RingBuffer::new(TICK * 20);
+                let failed = Arc::new(AtomicBool::new(false));
+                let closed = failed.clone();
+                std::thread::Builder::new()
+                    .name("system-monitor".into())
+                    .spawn(move || {
+                        let mut buf = [0; TICK * 4];
+                        while out.read_exact(&mut buf).is_ok() {
+                            let mut tick = [0.; TICK];
+                            for (dst, src) in tick.iter_mut().zip(buf.as_chunks::<4>().0) {
+                                *dst = f32::from_le_bytes(*src);
+                            }
+                            let _ = writer.push_entire_slice(&tick);
+                        }
+                        closed.store(true, Relaxed);
+                    })?;
+                Ok(Self {
+                    _stream: None,
+                    _monitor: Some(child),
+                    queue,
+                    failed,
+                    block: vec![0.; TICK],
+                    resampler: None,
+                })
+            }
+            #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+            anyhow::bail!("System audio unavailable")
+        }
+        fn start(device: cpal::Device, supported: cpal::SupportedStreamConfig) -> Result<Self> {
             let config = supported.config();
             let size = block(config.sample_rate)?;
             let (producer, queue) = RingBuffer::new(size * 50);
@@ -157,7 +238,9 @@ mod live {
             )?;
             stream.play()?;
             Ok(Self {
-                _stream: stream,
+                _stream: Some(stream),
+                #[cfg(target_os = "linux")]
+                _monitor: None,
                 queue,
                 failed,
                 block: vec![0.; size],
@@ -280,6 +363,11 @@ mod synthetic {
     }
 
     pub struct Input(Clock);
+    impl Input {
+        pub fn loopback() -> Result<Self> {
+            Self::open(None)
+        }
+    }
     impl Input {
         pub fn open(_: Option<&str>) -> Result<Self> {
             Ok(Self(Clock(Instant::now(), 0)))

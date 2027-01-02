@@ -9,10 +9,12 @@ Use [GitHub private vulnerability reporting](https://github.com/emachado9202/Nod
 ## Trust model
 
 - The address identifies a local NodRelio identity. It does not establish the identity of a person. Confirm the session code over an independent channel. Decline unexpected requests.
-- Every accepted session shows the main screen, including notifications. Close private apps before sharing.
+- An accepted desktop session shows the selected display, including notifications. Close private apps before sharing.
 - Remote input grants substantial authority. The operator can use your account, applications and file dialogs. Disabling the transfer protocol cannot prevent access to files through other applications. Prefer view only and stay present.
 - A voice call needs an action from both people. A microphone opens only when its owner calls or accepts, and closes when the call or session ends. Speech uses the same encrypted connection. NodRelio does not record it. While a call rings on the shared computer, remote mouse and keyboard input is ignored so the other person cannot answer for you. Outside that moment, someone with remote control can operate NodRelio like any other application, including its call and mute buttons. Prefer view only if this matters to you.
-- File transfers require a local file or directory choice. Treat received content as untrusted. Avoid system folders and never run unexpected downloads.
+- Computer sound and text clipboard offers require separate session grants. Playback capture may include audio from other apps. Inspect the source before sharing. Do not paste untrusted clipboard content into shells. The remote operator can interact with the app's buttons when granted control.
+- An automatic reconnect establishes a fresh session. Check the new code and permissions again. Reject requests you did not expect.
+- File transfers require a local file or directory choice. Treat received content as untrusted. Avoid system folders and never run unexpected downloads. Interrupted v4 transfers can leave a hidden partial copy in the destination. Use private folders, account for shared or synced storage and remove unwanted partials.
 - Directory, proxy and relay operators may observe network metadata, endpoint identifiers and timing. The directory stores the device public key and short number until the operator removes the record. An address lookup can be redirected by a compromised directory. Confirm the full address independently for sensitive pairings. Peers can learn one another's network addresses. QUIC protects session traffic in transit.
 - Use Disconnect or F12 with the window focused. Choose Quit NodRelio from the tray, or close the app with tray mode disabled, to stop listening. Actions already taken by the other person cannot be undone by disconnecting.
 

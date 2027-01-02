@@ -164,6 +164,7 @@ pub async fn run(
     shared: Arc<Shared>,
     pace: &Pace,
     ringing: &AtomicBool,
+    pause_sound: &AtomicBool,
 ) -> Result<()> {
     let _reset = Reset(pace, ringing);
     let (forward, mut signals) = mpsc::channel(4);
@@ -221,6 +222,7 @@ pub async fn run(
                 }
             };
             if phone.state != before {
+                pause_sound.store(!matches!(phone.state, State::Idle), Relaxed);
                 since = Instant::now();
                 // Release the previous devices before anything else can fail or wait.
                 drop(line.take());

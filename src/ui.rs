@@ -275,10 +275,11 @@ impl App {
                     self.notice.clear();
                     self.settings = false;
                     self.editing = None;
+                    let terminal_request = project.is_some();
                     *s = Session {
                         project,
                         v4,
-                        screens: if approve.is_some() {
+                        screens: if approve.is_some() && !terminal_request {
                             crate::desktop::monitors()
                         } else {
                             Vec::new()
@@ -796,15 +797,22 @@ impl App {
     fn terminal(&mut self, ui: &mut Ui) {
         let s = &mut self.session;
         let l = self.language;
+        ui.visuals_mut().clone_from(&Visuals::dark());
         ui.horizontal_wrapped(|ui| {
             if action(ui, l.text("stop"), RED).clicked() {
                 s.disconnect();
             }
-            ui.strong(l.text(if s.host { "terminal_host" } else { "terminal" }));
+            if s.host {
+                ui.strong(l.text("terminal_host"));
+            }
             if s.direct {
-                ui.colored_label(RED, l.text("password_session"));
+                ui.colored_label(Color32::LIGHT_RED, l.text("password_session"));
+            }
+            if let Some(term) = &mut s.terminal {
+                term.toolbar(ui, l);
             }
         });
+        ui.add_space(6.);
         if let Some(term) = &mut s.terminal {
             term.show(ui, l);
         }
@@ -1021,6 +1029,16 @@ impl eframe::App for App {
         } else {
             150
         }));
+        if self.session.terminal.is_some() {
+            CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(Color32::from_rgb(26, 34, 49))
+                        .inner_margin(8),
+                )
+                .show(ui, |ui| self.terminal(ui));
+            return;
+        }
         Panel::top("header")
             .exact_size(66.)
             .frame(
@@ -1044,10 +1062,6 @@ impl eframe::App for App {
                     if ui.button(l.text("cancel")).clicked() {
                         self.retry = None;
                     }
-                    return;
-                }
-                if self.session.terminal.is_some() {
-                    self.terminal(ui);
                     return;
                 }
                 if self.session.input.is_some() {

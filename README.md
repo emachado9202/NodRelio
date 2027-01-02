@@ -56,6 +56,10 @@ Project terminal requires alpha 9 or later on both computers. The agent runs on 
 3. On the other computer, choose **Project terminal** under **Connect to a computer**. Enter the address and click **Connect**, or select a recent device. For a normal screen session choose **Remote desktop**.
 4. Compare the verification codes. The project computer shows the agent and folder before you click **Start agent**. The remote window accepts keyboard input, paste and scroll. The project computer shows a read-only preview. **Disconnect** or **F12** ends the session and stops the agent. Each connection starts a new CLI process.
 
+Starting with Alpha 11, the agent's interactive terminal fills the session window. Drag over text and choose **Copy selection**, or click **Copy screen** to copy the visible text. Use **Paste** to send clipboard text. When the agent requests mouse input, clicks and the scroll wheel go to its interface. Hold Shift while scrolling to browse local history where available. Resize the window or use **−** and **+** to adjust the grid.
+
+If you see **Starting** for more than a few seconds, check that the CLI runs and is signed in on the project computer. NodRelio skips Codex's startup update check for the remote process to avoid a blank screen. Update the CLI locally as usual. No Codex configuration file is changed.
+
 Only share with someone you trust with your account. The folder sets the starting directory. The agent can run commands and access other files with your local permissions. See [Project access](SECURITY.md#project-access).
 
 For unattended use, configure a password in **Settings → Access** first. That password already permits desktop viewing. Under **Project**, explicitly allow the password for the selected agent and save. Replacing the password requires enabling this option again. Use **Disable** to remove project access.

@@ -8,7 +8,7 @@ version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 : "${version:?Missing package version}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp README.md LICENSE "$stage/"
+cp README.md LICENSE VIDEO-NOTICES.md "$stage/"
 out="$PWD/dist/nodrelio-$platform"
 case "$platform" in
   linux-*)
@@ -19,7 +19,7 @@ case "$platform" in
     ;;
   windows-*)
     cp target/release/nodrelio.exe "$stage/NodRelio.exe"
-    (cd "$stage" && 7z a -tzip nodrelio.zip NodRelio.exe LICENSE README.md)
+    (cd "$stage" && 7z a -tzip nodrelio.zip NodRelio.exe LICENSE README.md VIDEO-NOTICES.md)
     mv "$stage/nodrelio.zip" "$out.zip"
     ;;
   macos-*)
@@ -38,12 +38,13 @@ case "$platform" in
 <key>CFBundleShortVersionString</key><string>${version%%-*}</string>
 <key>CFBundleVersion</key><string>$build</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAudioCaptureUsageDescription</key><string>Share computer sound only when you allow system audio for a session.</string>
 <key>NSMicrophoneUsageDescription</key><string>NodRelio uses the microphone when you call or accept a call during a session.</string>
 </dict></plist>
 PLIST
     codesign --force --options runtime --entitlements assets/NodRelio.entitlements --sign - "$app"
     codesign --verify --strict "$app"
-    (cd "$stage" && zip -qr "$stage/bundle.zip" NodRelio.app README.md LICENSE)
+    (cd "$stage" && zip -qr "$stage/bundle.zip" NodRelio.app README.md LICENSE VIDEO-NOTICES.md)
     mv "$stage/bundle.zip" "$out.zip"
     ;;
   *) exit 1 ;;

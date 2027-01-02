@@ -1,6 +1,6 @@
 # Privacy policy
 
-This policy covers the official NodRelio downloads, the address service they use and the project website. Last updated December 30, 2026.
+This policy covers the official NodRelio downloads, the address service they use and the project website. Last updated January 1, 2027.
 
 NodRelio has no accounts, advertising, analytics or telemetry. The app does contact other systems, some of them as soon as it starts. This page lists them.
 
@@ -10,7 +10,7 @@ NodRelio has no accounts, advertising, analytics or telemetry. The app does cont
 | --- | --- | --- |
 | While the app is open, including in the tray | NodRelio address service | Your device's public key, so that others can reach it. The service also sees your IP address and connection times. |
 | When you connect to a 12-digit number | NodRelio address service | The number you entered |
-| During a desktop session | The other computer | The screen, input, files and speech that you share, and your network address |
+| During a desktop session | The other computer | The selected screen, input, file data and digests, explicitly shared clipboard text, computer audio and speech that you share, and your network address |
 | During a project terminal session | The other computer | The project name, agent, terminal input and output, terminal size and network address |
 | On the home screen, every 45 seconds | Your saved recent devices | A short status check that can reveal your network address |
 | At startup and every six hours while idle | GitHub Pages | A request for the update list. GitHub sees your IP address and the app version. |
@@ -29,6 +29,8 @@ The service keeps no log of connections or lookups. The system logs of the serve
 ## What stays on your computer
 
 The device's private key, your settings, the list of recent devices, project and executable paths and the optional password record are stored only on your computer. See the [security policy](SECURITY.md) for their locations.
+
+Session diagnostics are shown locally. Interrupted v4 transfers may leave a hidden `.nodrelio-*.part` containing file data in the selected folder until resumed or deleted. Clipboard offers remain in session memory until replaced or dismissed. Text you choose to copy is subject to your system clipboard and its history settings.
 
 ## Your choices
 

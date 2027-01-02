@@ -57,5 +57,5 @@ for arch in arm64 x86_64; do
   fi
   xcrun stapler staple "$app"
   rm "$zip"
-  (cd "$work/$arch" && ditto -c -k --keepParent --sequesterRsrc NodRelio.app "$zip" && zip -q "$zip" README.md LICENSE)
+  (cd "$work/$arch" && ditto -c -k --keepParent --sequesterRsrc NodRelio.app "$zip" && zip -q "$zip" README.md LICENSE VIDEO-NOTICES.md)
 done

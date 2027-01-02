@@ -33,6 +33,13 @@ const FIELD_BORDER: Color32 = Color32::from_rgb(118, 131, 153);
 #[derive(Default)]
 struct Session {
     host: bool,
+    v4: bool,
+    stats: std::sync::Arc<crate::desktop::Stats>,
+    progress: crate::files::Progress,
+    media: Option<crate::media::Panel>,
+    clip: Option<String>,
+    screens: Vec<(u32, String)>,
+    details: bool,
     project: Option<crate::terminal::Project>,
     terminal: Option<crate::terminal_ui::View>,
     code: String,
@@ -79,6 +86,7 @@ pub struct App {
     mode: Mode,
     dial: mpsc::Sender<(Target, Mode)>,
     session: Session,
+    retry: Option<(EndpointId, Instant)>,
     star: Star,
 }
 
@@ -199,6 +207,7 @@ impl App {
             mode: Mode::Desktop,
             dial,
             session: Session::default(),
+            retry: None,
             star: Star::load(cc.storage),
         }
     }
@@ -246,7 +255,13 @@ impl App {
                     };
                     self.background.show(ctx);
                 }
+                Event::Interrupted(id) => {
+                    if !s.host && s.since.is_some() && s.stop.is_some() {
+                        self.retry = Some((id, Instant::now() + Duration::from_secs(4)));
+                    }
+                }
                 Event::Verify {
+                    v4,
                     project,
                     code,
                     approve,
@@ -262,6 +277,12 @@ impl App {
                     self.editing = None;
                     *s = Session {
                         project,
+                        v4,
+                        screens: if approve.is_some() {
+                            crate::desktop::monitors()
+                        } else {
+                            Vec::new()
+                        },
                         host: approve.is_some(),
                         code,
                         approve,
@@ -298,6 +319,9 @@ impl App {
                     }
                 }
                 Event::Active {
+                    stats,
+                    media,
+                    progress,
                     remote,
                     access,
                     input,
@@ -308,6 +332,13 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     if !s.host {
                         self.history.remember(remote);
+                    }
+                    s.stats = stats;
+                    s.progress = progress;
+                    s.v4 = media.is_some();
+                    s.media = media;
+                    if s.host && s.screens.is_empty() {
+                        s.screens = crate::desktop::monitors();
                     }
                     s.access = access;
                     s.input = Some(input);
@@ -723,6 +754,11 @@ impl App {
                     ui.colored_label(RED, l.text("warning"));
                     ui.checkbox(&mut s.access.control, l.text("control"));
                     ui.checkbox(&mut s.access.files, l.text("files"));
+                    s.choose_screen(ui, l, false);
+                    if s.v4 {
+                        ui.checkbox(&mut s.access.clipboard, l.text("allow_clip"));
+                        ui.checkbox(&mut s.access.sound, l.text("allow_sound"));
+                    }
                 }
                 ui.separator();
                 ui.checkbox(&mut s.checked, l.text("checked"));
@@ -829,6 +865,7 @@ impl App {
                 }
             }
         });
+        s.tools(ui, l, &mut self.notice);
         s.call_bar(ui, l, &mut self.preferences.sound);
         if s.requested {
             ui.horizontal(|ui| {
@@ -931,6 +968,20 @@ impl eframe::App for App {
         let l = self.language;
         self.background.poll(ctx, l);
         self.poll(ctx);
+        if self.background.hidden
+            || self.session.stop.is_some()
+            || self.connecting
+            || self.settings
+            || self.background.quitting
+        {
+            self.retry = None;
+        } else if let Some((id, when)) = self.retry
+            && Instant::now() >= when
+        {
+            self.retry = None;
+            self.mode = Mode::Desktop;
+            self.connect(Target::Key(id));
+        }
         if crate::update::RESTART.get().is_some() {
             self.background.quitting = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -962,6 +1013,7 @@ impl eframe::App for App {
         let l = self.language;
         let ctx = &ui.ctx().clone();
         if ctx.input(|i| i.key_pressed(Key::F12)) {
+            self.retry = None;
             self.session.disconnect();
         }
         ctx.request_repaint_after(Duration::from_millis(if self.session.since.is_some() {
@@ -980,6 +1032,20 @@ impl eframe::App for App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(18))
             .show(ui, |ui| {
+                if self.session.stop.is_none()
+                    && let Some((_, when)) = self.retry
+                {
+                    ui.heading(l.text("reconnecting"));
+                    ui.label(format!(
+                        "{} · {} s",
+                        l.text("reauthorize"),
+                        when.saturating_duration_since(Instant::now()).as_secs() + 1
+                    ));
+                    if ui.button(l.text("cancel")).clicked() {
+                        self.retry = None;
+                    }
+                    return;
+                }
                 if self.session.terminal.is_some() {
                     self.terminal(ui);
                     return;
@@ -1054,6 +1120,210 @@ impl eframe::App for App {
 }
 
 impl Session {
+    fn choose_screen(&mut self, ui: &mut Ui, l: Language, active: bool) {
+        if self.screens.len() < 2 {
+            return;
+        }
+        let selected = self.access.monitor;
+        let name = self
+            .screens
+            .iter()
+            .find(|(i, _)| Some(*i) == selected)
+            .map(|(_, name)| name.as_str())
+            .unwrap_or(l.text("primary_monitor"));
+        let mut change = None;
+        egui::ComboBox::from_id_salt("shared monitor")
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                for (id, name) in &self.screens {
+                    if ui.selectable_label(selected == Some(*id), name).clicked() {
+                        change = Some(*id);
+                    }
+                }
+            });
+        if let Some(id) = change {
+            self.access.monitor = Some(id);
+            if active {
+                if self.access.control {
+                    self.stats.paused.store(true, Relaxed);
+                }
+                *self.stats.monitor.lock().unwrap() = Some(id);
+            }
+        }
+    }
+
+    fn tools(&mut self, ui: &mut Ui, l: Language, notice: &mut String) {
+        ui.horizontal_wrapped(|ui| {
+            if self.host {
+                self.choose_screen(ui, l, true);
+                if self.access.control {
+                    let paused = self.stats.paused.load(Relaxed);
+                    if ui
+                        .button(l.text(if paused {
+                            "resume_control"
+                        } else {
+                            "pause_control"
+                        }))
+                        .clicked()
+                    {
+                        self.stats.paused.store(!paused, Relaxed);
+                    }
+                }
+                if self.media.is_some() && !self.stats.fallback.load(Relaxed) {
+                    let mut jpeg = self.stats.jpeg.load(Relaxed);
+                    if ui.checkbox(&mut jpeg, l.text("jpeg_mode")).changed() {
+                        self.stats.jpeg.store(jpeg, Relaxed);
+                    }
+                }
+            }
+            if let Some(panel) = &mut self.media {
+                if self.access.sound {
+                    let mut enabled = panel.audible.load(Relaxed);
+                    if ui
+                        .checkbox(&mut enabled, l.text("computer_sound"))
+                        .changed()
+                    {
+                        panel.audible.store(enabled, Relaxed);
+                    }
+                    if self.call != Status::Idle {
+                        ui.small(l.text("sound_paused"));
+                    }
+                }
+                if self.access.clipboard {
+                    if ui.button(l.text("send_clip")).clicked() {
+                        *notice = match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                            Ok(text)
+                                if !text.is_empty() && text.len() <= crate::media::TEXT_LIMIT =>
+                            {
+                                if panel.send.try_send(text).is_ok() {
+                                    l.text("clip_sent")
+                                } else {
+                                    l.text("busy")
+                                }
+                            }
+                            _ => l.text("clip_limit"),
+                        }
+                        .into();
+                    }
+                    if panel.received.has_changed().unwrap_or(false) {
+                        self.clip = panel.received.borrow_and_update().clone();
+                    }
+                }
+            }
+            if self.v4
+                && !self.host
+                && self.access.control
+                && let Some(tx) = &self.input
+            {
+                ui.menu_button(l.text("shortcuts"), |ui| {
+                    for (label, key, primary, alt, shift) in [
+                        (l.text("shortcut_copy"), 'c', true, false, false),
+                        (l.text("shortcut_paste"), 'v', true, false, false),
+                        (l.text("shortcut_all"), 'a', true, false, false),
+                        (l.text("shortcut_undo"), 'z', true, false, false),
+                        (l.text("shortcut_save"), 's', true, false, false),
+                        ("Alt + Tab", '\t', false, true, false),
+                        ("Shift + Tab", '\t', false, false, true),
+                    ] {
+                        if ui.button(label).clicked() {
+                            if tx
+                                .try_send(Input::Shortcut {
+                                    key,
+                                    primary,
+                                    alt,
+                                    shift,
+                                })
+                                .is_err()
+                            {
+                                *notice = l.text("busy").into();
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.toggle_value(&mut self.details, l.text("diagnostics"));
+        });
+        if self.details
+            && let Some(link) = self.link.as_ref().and_then(|rx| *rx.borrow())
+        {
+            let codec = match self.stats.codec.load(Relaxed) {
+                1 => "H.264 CPU",
+                2 => "H.264 HW",
+                _ => "JPEG",
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(codec);
+                if let Some(image) = &self.frame {
+                    let [w, h] = image.resolution();
+                    ui.label(format!("{w}×{h}"));
+                }
+                ui.label(format!(
+                    "{} FPS · {} KiB/s · {:.1}% {} · {} {}",
+                    link.fps,
+                    link.bytes_per_second / 1024,
+                    link.loss,
+                    l.text("packet_loss"),
+                    link.switches,
+                    l.text("switches")
+                ));
+                ui.label(format!(
+                    "{} {} ms",
+                    l.text(if self.host { "encode" } else { "decode" }),
+                    self.stats.work_ms.load(Relaxed)
+                ));
+                if self.host {
+                    ui.label(format!(
+                        "{} {} ms",
+                        l.text("send"),
+                        self.stats.send_ms.load(Relaxed)
+                    ));
+                }
+            });
+        }
+        if let Some(text) = self.clip.as_ref() {
+            let mut close = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} · {} B", l.text("clip_offer"), text.len()));
+                if ui.button(l.text("clip_use")).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                    close = true;
+                }
+                if ui.button(l.text("decline")).clicked() {
+                    close = true;
+                }
+            });
+            if close {
+                self.clip = None;
+            }
+        }
+        for meter in [&self.progress.send, &self.progress.receive] {
+            if let Some(task) = meter.status() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(l.text(task.phase));
+                    if task.size > 0 {
+                        ui.add(
+                            ProgressBar::new(task.done as f32 / task.size as f32)
+                                .desired_width(140.)
+                                .show_percentage(),
+                        );
+                        ui.small(format!(
+                            "{} / {} KiB",
+                            task.done.div_ceil(1024),
+                            task.size.div_ceil(1024)
+                        ));
+                    }
+                    if let Some(speed) = task.speed() {
+                        ui.small(format!("{} KiB/s", speed / 1024));
+                    }
+                    if task.phase != "confirming" && ui.button(l.text("cancel")).clicked() {
+                        task.cancel.send_replace(true);
+                    }
+                });
+            }
+        }
+    }
+
     fn disconnect(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -1203,6 +1473,25 @@ impl Session {
                     {
                         messages.push(Input::Scroll(-delta.y.signum() as i8))
                     }
+                    egui::Event::Copy
+                    | egui::Event::Cut
+                    | egui::Event::Paste(_)
+                    | egui::Event::PasteImage(_)
+                        if self.v4 && self.typing =>
+                    {
+                        // Forward the shortcut only. Never insert the viewer's local clipboard.
+                        let key = match event {
+                            egui::Event::Copy => 'c',
+                            egui::Event::Cut => 'x',
+                            _ => 'v',
+                        };
+                        messages.push(Input::Shortcut {
+                            key,
+                            primary: true,
+                            alt: false,
+                            shift: false,
+                        });
+                    }
                     egui::Event::Text(text)
                         if self.typing
                             && text.len() <= 512
@@ -1211,8 +1500,36 @@ impl Session {
                         messages.push(Input::Text(text.clone()))
                     }
                     egui::Event::Key {
-                        key, pressed: true, ..
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
                     } if self.typing => {
+                        if self.v4
+                            && (modifiers.command
+                                || modifiers.ctrl
+                                || modifiers.alt
+                                || modifiers.shift && *key == Key::Tab)
+                        {
+                            let name = key.name();
+                            let letter = if *key == Key::Tab {
+                                Some('\t')
+                            } else if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric()
+                            {
+                                name.to_ascii_lowercase().chars().next()
+                            } else {
+                                None
+                            };
+                            if let Some(key) = letter {
+                                messages.push(Input::Shortcut {
+                                    key,
+                                    primary: modifiers.command || modifiers.ctrl,
+                                    alt: modifiers.alt,
+                                    shift: modifiers.shift,
+                                });
+                                continue;
+                            }
+                        }
                         let special = match key {
                             Key::ArrowUp => Special::Up,
                             Key::ArrowDown => Special::Down,
@@ -1330,4 +1647,37 @@ fn incoming_call_is_answered_from_the_popup() {
     click(&mut session, "Sound");
     click(&mut session, "Hang up");
     assert!(matches!(sent.try_recv(), Ok(call::Command::HangUp)));
+}
+
+#[test]
+fn remote_paste_forwards_only_the_shortcut() {
+    let ctx = Context::default();
+    let (tx, mut rx) = mpsc::channel(4);
+    let mut s = Session {
+        v4: true,
+        typing: true,
+        input: Some(tx),
+        ..Default::default()
+    };
+    let frame = ctx.run_ui(
+        RawInput {
+            events: vec![egui::Event::Paste("local text must stay local".into())],
+            ..Default::default()
+        },
+        |ui| {
+            let response = ui.label("Remote desktop");
+            s.forward(ui, &response);
+        },
+    );
+    frame.drop_without_applying_deltas();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Input::Shortcut {
+            key: 'v',
+            primary: true,
+            alt: false,
+            shift: false
+        })
+    ));
+    assert!(rx.try_recv().is_err());
 }
